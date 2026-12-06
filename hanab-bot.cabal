@@ -1,0 +1,28 @@
+cabal-version:      3.0
+name:               hanab-bot
+version:            0.1.0.0
+synopsis:
+    A bot that plays hanabi on hanab.live with H-Group conventions
+
+-- description:
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             Xander James
+maintainer:         xanderjames128@gmail.com
+-- copyright:
+category:           Game
+build-type:         Simple
+extra-doc-files:    CHANGELOG.md
+-- extra-source-files:
+
+common warnings
+    ghc-options: -Wall
+
+executable hanab-bot
+    import:           warnings
+    main-is:          Main.hs
+    -- other-modules:
+    -- other-extensions:
+    build-depends:    base ^>=4.20.2.0
+    hs-source-dirs:   app
+    default-language: GHC2024
