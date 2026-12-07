@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RecordWildCards #-}
 
 module Main (main) where
 
@@ -33,6 +34,11 @@ data Config = Config
     }
     deriving (Show)
 
+data Credentials = Credentials
+    { username :: String
+    , password :: String
+    }
+
 localConfig :: Config
 localConfig = Config "127.0.0.1" 1212 False
 
@@ -51,7 +57,6 @@ setupLogger = do
 
 getConfig :: Logger -> IO Config
 getConfig logger = do
-    loadEnv
     useLocal <- lookupEnv "USE_LOCALHOST"
     cfg <- case useLocal of
         Just "true" -> pure localConfig
@@ -59,8 +64,18 @@ getConfig logger = do
         _ -> failWith logger "error: USE_LOCALHOST must be either \"true\" or \"false\" in .env"
 
     logL logger INFO ("Config loaded: " ++ show cfg ++ ".")
-    logL logger INFO ("Attempting to log in to the server at " ++ cfgHost cfg ++ ".")
     return cfg
+
+getCredentials :: Logger -> IO Credentials
+getCredentials logger = do
+    username <- lookupEnv "HANABI_USERNAME"
+    password <- lookupEnv "HANABI_PASSWORD"
+    credentials <- case (username, password) of
+        (Just user, Just pass) -> pure (Credentials user pass)
+        _ -> failWith logger "error: USE_LOCALHOST must be either \"true\" or \"false\" in .env"
+
+    logL logger INFO "Credentials loaded."
+    return credentials
 
 cookieHeader :: CookieJar -> B.ByteString
 cookieHeader jar =
@@ -70,26 +85,26 @@ cookieHeader jar =
         | c <- destroyCookieJar jar
         ]
 
-loginReq :: Config -> Request
-loginReq cfg =
+loginReq :: Config -> Credentials -> Request
+loginReq Config{..} Credentials{..} =
     setRequestMethod "POST"
-        $ setRequestHost (B8.pack $ cfgHost cfg)
+        $ setRequestHost (B8.pack cfgHost)
         $ setRequestPath "/login"
         $ setRequestBodyURLEncoded
-            [ ("username", "user")
-            , ("password", "pass")
+            [ ("username", B8.pack username)
+            , ("password", B8.pack password)
             , ("client", "bot")
             , ("createAccount", "false")
             ]
-        $ setRequestSecure (cfgSecure cfg)
+        $ setRequestSecure cfgSecure
         $ setRequestPort
-            (cfgPort cfg)
+            cfgPort
             defaultRequest
 
-login :: Logger -> Config -> IO CookieJar
-login logger cfg = do
+login :: Logger -> Config -> Credentials -> IO CookieJar
+login logger cfg credentials = do
     result <-
-        try (httpJSON (loginReq cfg)) ::
+        try (httpJSON (loginReq cfg credentials)) ::
             IO (Either SomeException (Response Value))
     response <-
         either
@@ -130,6 +145,9 @@ failWith logger msg = do
 main :: IO ()
 main = do
     logger <- setupLogger
+    loadEnv
     cfg <- getConfig logger
-    jar <- login logger cfg
+    credentials <- getCredentials logger
+    jar <- login logger cfg credentials
+    logL logger INFO ("Attempting to log in to the server at " ++ cfgHost cfg ++ ".")
     connect cfg jar client
