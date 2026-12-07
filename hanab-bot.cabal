@@ -34,16 +34,17 @@ executable hanab-bot
     build-depends:
         , aeson
         , aeson-pretty
-        , base          ^>=4.21.0.0
+        , base                  ^>=4.21.0.0
         , bytestring
         , containers
         , hslogger
         , http-client
         , http-conduit
         , load-env
+        , optparse-applicative
         , text
         , websockets
-        , wuss          ^>=2.0.2.0
+        , wuss                  ^>=2.0.2.0
 
     hs-source-dirs:   app
     default-language: GHC2024

@@ -18,6 +18,7 @@ import Network.HTTP.Client (
  )
 import Network.HTTP.Simple
 import Network.WebSockets qualified as WS
+import Options.Applicative qualified as A
 import System.Environment (lookupEnv)
 import System.Exit (die, exitFailure)
 import System.IO (Handle, stdout)
@@ -33,6 +34,10 @@ data Config = Config
     , cfgSecure :: Bool
     }
     deriving (Show)
+
+newtype Args = Args
+    { argsAccount :: Int
+    }
 
 data Credentials = Credentials
     { username :: String
@@ -67,6 +72,38 @@ setupLogger = do
 
     getLogger "hanab-bot.setup"
 
+argumentParser :: A.Parser Args
+argumentParser =
+    Args
+        <$> A.option
+            A.auto
+            ( A.long "account"
+                <> A.metavar "N"
+                <> A.help "Account number to log in with"
+            )
+
+getCredentials :: Logger -> Args -> IO Credentials
+getCredentials logger Args{..} = do
+    let accountStr = show argsAccount
+        usernameVar = "HANABI_USERNAME_" ++ accountStr
+        passwordVar = "HANABI_PASSWORD_" ++ accountStr
+    username <- lookupEnv usernameVar
+    password <- lookupEnv passwordVar
+    credentials <- case (username, password) of
+        (Just user, Just pass) -> pure (Credentials user pass)
+        _ ->
+            failWith
+                logger
+                ( "error: "
+                    ++ usernameVar
+                    ++ " and "
+                    ++ passwordVar
+                    ++ " must be set in .env"
+                )
+
+    logL logger INFO "Credentials loaded."
+    return credentials
+
 getConfig :: Logger -> IO Config
 getConfig logger = do
     useLocal <- lookupEnv "USE_LOCALHOST"
@@ -77,17 +114,6 @@ getConfig logger = do
 
     logL logger INFO ("Config loaded: " ++ show cfg ++ ".")
     return cfg
-
-getCredentials :: Logger -> IO Credentials
-getCredentials logger = do
-    username <- lookupEnv "HANABI_USERNAME"
-    password <- lookupEnv "HANABI_PASSWORD"
-    credentials <- case (username, password) of
-        (Just user, Just pass) -> pure (Credentials user pass)
-        _ -> failWith logger "error: USE_LOCALHOST must be either \"true\" or \"false\" in .env"
-
-    logL logger INFO "Credentials loaded."
-    return credentials
 
 cookieHeader :: CookieJar -> B.ByteString
 cookieHeader jar =
@@ -151,15 +177,22 @@ connect cfg jar app
 
 failWith :: Logger -> String -> IO a
 failWith logger msg = do
-    logL logger ERROR msg
+    logL logger CRITICAL msg
     exitFailure
 
 main :: IO ()
 main = do
     loadEnv
     logger <- setupLogger
+    args <-
+        A.execParser $
+            A.info
+                (argumentParser A.<**> A.helper)
+                ( A.fullDesc
+                    <> A.progDesc "Run the bot"
+                )
+    credentials <- getCredentials logger args
     cfg <- getConfig logger
-    credentials <- getCredentials logger
     jar <- login logger cfg credentials
     logL logger INFO ("Attempting to log in to the server at " ++ cfgHost cfg ++ ".")
     connect cfg jar client
