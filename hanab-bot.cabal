@@ -26,6 +26,7 @@ executable hanab-bot
     other-modules:
         Card
         Client
+        Client.Records
         Game
         Player
 
@@ -35,6 +36,7 @@ executable hanab-bot
         , aeson-pretty
         , base          ^>=4.21.0.0
         , bytestring
+        , containers
         , hslogger
         , http-client
         , http-conduit
