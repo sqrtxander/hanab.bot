@@ -19,7 +19,7 @@ import Network.HTTP.Client (
 import Network.HTTP.Simple
 import Network.WebSockets qualified as WS
 import System.Environment (lookupEnv)
-import System.Exit (exitFailure)
+import System.Exit (die, exitFailure)
 import System.IO (Handle, stdout)
 import System.Log.Formatter (simpleLogFormatter)
 import System.Log.Handler (LogHandler (setFormatter))
@@ -48,10 +48,22 @@ prodConfig = Config "" 443 True
 
 setupLogger :: IO Logger
 setupLogger = do
+    logLevelMaybe <- lookupEnv "LOG_LEVEL"
+    logLevel <- case logLevelMaybe of
+        Just "DEBUG" -> pure DEBUG
+        Just "INFO" -> pure INFO
+        Just "NOTICE" -> pure NOTICE
+        Just "WARNING" -> pure WARNING
+        Just "ERROR" -> pure ERROR
+        Just "CRITICAL" -> pure CRITICAL
+        Just "ALERT" -> pure ALERT
+        Just "EMERGENCY" -> pure EMERGENCY
+        Just _ -> die "error: LOG_LEVEL must be one of \"DEBUG\", \"INFO\", \"NOTICE\", \"WARNING\", \"ERROR\", \"CRITICAL\", \"ALERT\" or \"EMERGENCY\" in .env"
+        Nothing -> pure WARNING
     handler <- streamHandler stdout DEBUG
     let fmt = simpleLogFormatter "[$time] $prio $loggername: $msg"
     updateGlobalLogger rootLoggerName (setHandlers ([] :: [GenericHandler Handle]))
-    updateGlobalLogger "hanab-bot" (setHandlers [setFormatter handler fmt] . setLevel DEBUG)
+    updateGlobalLogger "hanab-bot" (setHandlers [setFormatter handler fmt] . setLevel logLevel)
 
     getLogger "hanab-bot.setup"
 
@@ -144,8 +156,8 @@ failWith logger msg = do
 
 main :: IO ()
 main = do
-    logger <- setupLogger
     loadEnv
+    logger <- setupLogger
     cfg <- getConfig logger
     credentials <- getCredentials logger
     jar <- login logger cfg credentials
