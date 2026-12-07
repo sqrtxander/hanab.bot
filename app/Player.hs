@@ -7,4 +7,3 @@ data Player = Player
     , name :: String
     , hand :: [Card]
     }
-

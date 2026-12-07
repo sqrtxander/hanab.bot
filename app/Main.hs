@@ -1,4 +1,135 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module Main (main) where
 
+import Client (client)
+import Control.Exception (SomeException, try)
+import Control.Monad (when)
+import Data.Aeson
+import Data.ByteString qualified as B
+import Data.ByteString.Char8 qualified as B8
+import LoadEnv (loadEnv)
+import Network.HTTP.Client (
+    Cookie (..),
+    CookieJar,
+    destroyCookieJar,
+    responseCookieJar,
+ )
+import Network.HTTP.Simple
+import Network.WebSockets qualified as WS
+import System.Environment (lookupEnv)
+import System.Exit (exitFailure)
+import System.IO (Handle, stdout)
+import System.Log.Formatter (simpleLogFormatter)
+import System.Log.Handler (LogHandler (setFormatter))
+import System.Log.Handler.Simple (GenericHandler, streamHandler)
+import System.Log.Logger
+import Wuss (runSecureClientWith)
+
+data Config = Config
+    { cfgHost :: String
+    , cfgPort :: Int
+    , cfgSecure :: Bool
+    }
+    deriving (Show)
+
+localConfig :: Config
+localConfig = Config "127.0.0.1" 1212 False
+
+-- TODO: replace host. Left blank for now so I don't accidentally run prod
+prodConfig :: Config
+prodConfig = Config "" 443 True
+
+setupLogger :: IO Logger
+setupLogger = do
+    handler <- streamHandler stdout DEBUG
+    let fmt = simpleLogFormatter "[$time] $prio $loggername: $msg"
+    updateGlobalLogger rootLoggerName (setHandlers ([] :: [GenericHandler Handle]))
+    updateGlobalLogger "hanab-bot" (setHandlers [setFormatter handler fmt] . setLevel DEBUG)
+
+    getLogger "hanab-bot.setup"
+
+getConfig :: Logger -> IO Config
+getConfig logger = do
+    loadEnv
+    useLocal <- lookupEnv "USE_LOCALHOST"
+    cfg <- case useLocal of
+        Just "true" -> pure localConfig
+        Just "false" -> pure prodConfig
+        _ -> failWith logger "error: USE_LOCALHOST must be either \"true\" or \"false\" in .env"
+
+    logL logger INFO ("Config loaded: " ++ show cfg ++ ".")
+    logL logger INFO ("Attempting to log in to the server at " ++ cfgHost cfg ++ ".")
+    return cfg
+
+cookieHeader :: CookieJar -> B.ByteString
+cookieHeader jar =
+    B.intercalate
+        "; "
+        [ cookie_name c <> "=" <> cookie_value c
+        | c <- destroyCookieJar jar
+        ]
+
+loginReq :: Config -> Request
+loginReq cfg =
+    setRequestMethod "POST"
+        $ setRequestHost (B8.pack $ cfgHost cfg)
+        $ setRequestPath "/login"
+        $ setRequestBodyURLEncoded
+            [ ("username", "user")
+            , ("password", "pass")
+            , ("client", "bot")
+            , ("createAccount", "false")
+            ]
+        $ setRequestSecure (cfgSecure cfg)
+        $ setRequestPort
+            (cfgPort cfg)
+            defaultRequest
+
+login :: Logger -> Config -> IO CookieJar
+login logger cfg = do
+    result <-
+        try (httpJSON (loginReq cfg)) ::
+            IO (Either SomeException (Response Value))
+    response <-
+        either
+            (\err -> failWith logger ("Login request failed: " ++ show err))
+            pure
+            result
+
+    let status = getResponseStatusCode response
+        body = getResponseBody response
+
+    when (status < 200 || status >= 300) $ do
+        failWith logger ("Login failed: " ++ show status ++ ": " ++ show body ++ ".")
+
+    logL logger INFO ("Login succeeded: " ++ show status ++ ": " ++ show body)
+
+    let jar = responseCookieJar response
+    when (null $ destroyCookieJar jar) $ do
+        failWith logger "No cookies found in the login response."
+
+    pure jar
+
+connect :: Config -> CookieJar -> WS.ClientApp a -> IO a
+connect cfg jar app
+    | cfgSecure cfg = runSecureClientWith host (fromIntegral port) path opts hdrs app
+    | otherwise = WS.runClientWith host port path opts hdrs app
+  where
+    host = cfgHost cfg
+    port = cfgPort cfg
+    path = "/ws?client=bot"
+    opts = WS.defaultConnectionOptions
+    hdrs = [("Cookie", cookieHeader jar)]
+
+failWith :: Logger -> String -> IO a
+failWith logger msg = do
+    logL logger ERROR msg
+    exitFailure
+
 main :: IO ()
-main = putStrLn "Hello, Haskell!"
+main = do
+    logger <- setupLogger
+    cfg <- getConfig logger
+    jar <- login logger cfg
+    connect cfg jar client
