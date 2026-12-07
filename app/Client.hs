@@ -58,9 +58,11 @@ onEvent c@Client{..} "welcome" data' =
     case fromJSON data' of
         Success (d :: Welcome) -> handleWelcome c d
         Error err -> logL clientLogger WARNING ("Bad welcome payload: " ++ err)
-onEvent Client{..} "table" data' =
+onEvent c@Client{..} "table" data' =
     case fromJSON data' of
-        Success (d :: Table) -> modifyIORef' clientTables (Map.insert (tableID d) d)
+        Success (d :: Table) -> do
+            leaveIfAlone c d
+            modifyIORef' clientTables (Map.insert (tableID d) d)
         Error err -> logL clientLogger WARNING ("Bad welcome payload: " ++ err)
 onEvent Client{..} "tableRemoved" data' =
     case fromJSON data' of
@@ -108,10 +110,16 @@ privateMessage c recipient message =
         )
 
 joinTable :: Client -> String -> Maybe Table -> IO ()
-joinTable c recipient Nothing = privateMessage c recipient "No table found."
+joinTable c recipient Nothing = privateMessage c recipient "You are not the owner of any tables."
 joinTable c recipient (Just Table{..})
     | length tablePlayerNames >= tableMaxPlayers = privateMessage c recipient "Your table is full."
     | otherwise = send c "tableJoin" (object ["tableId" .= tableID])
+
+leaveIfAlone :: Client -> Table -> IO ()
+leaveIfAlone c@Client{..} Table{..}
+    | tablePlayerNames == [clientUsername] =
+        send c "tableLeave" (object ["tableId" .= tableID])
+    | otherwise = pure ()
 
 handleReply :: Logger -> Value -> Maybe Value -> Maybe Value -> IO ()
 handleReply logger rep _data' _error' = logL logger INFO ("Got reply: " ++ show rep)
