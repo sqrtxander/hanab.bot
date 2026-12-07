@@ -12,9 +12,10 @@ import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString.Lazy qualified as BL
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (listToMaybe)
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 import Network.WebSockets qualified as WS
@@ -42,7 +43,8 @@ handleMessage c@Client{..} (Object obj)
 handleMessage Client{..} _ = logL clientLogger WARNING "Message was not a JSON object."
 
 handleEvent :: Client -> Value -> Maybe Value -> IO ()
-handleEvent Client{..} ev Nothing = logL clientLogger WARNING ("No data received with event: " ++ show ev ++ ".")
+handleEvent Client{..} ev Nothing =
+    logL clientLogger WARNING ("No data received with event: " ++ show ev ++ ".")
 handleEvent c@Client{..} ev (Just data') = do
     logL clientLogger INFO ("Received event: " ++ show ev ++ ".")
     onEvent c ev data'
@@ -82,15 +84,34 @@ handleChat
 handleChat _ _ = pure ()
 
 onChatCommand :: Client -> String -> String -> IO ()
-onChatCommand c command from =
+onChatCommand c@Client{..} "join" from = do
+    tableMap <- readIORef clientTables
+    joinTable
+        c
+        from
+        $ listToMaybe
+        $ Map.elems
+        $ Map.filter
+            (\Table{..} -> tablePhase == "pregame" && tableOwner == from)
+            tableMap
+onChatCommand c command from = privateMessage c from ("Unknown command: " ++ command ++ ".")
+
+privateMessage :: Client -> String -> String -> IO ()
+privateMessage c recipient message =
     send
         c
         "chatPm"
         ( object
-            [ "text" .= ("Unknown command: " ++ command ++ ".")
-            , "recipient" .= from
+            [ "text" .= message
+            , "recipient" .= recipient
             ]
         )
+
+joinTable :: Client -> String -> Maybe Table -> IO ()
+joinTable c recipient Nothing = privateMessage c recipient "No table found."
+joinTable c recipient (Just Table{..})
+    | length tablePlayerNames >= tableMaxPlayers = privateMessage c recipient "Your table is full."
+    | otherwise = send c "tableJoin" (object ["tableId" .= tableID])
 
 handleReply :: Logger -> Value -> Maybe Value -> Maybe Value -> IO ()
 handleReply logger rep _data' _error' = logL logger INFO ("Got reply: " ++ show rep)
@@ -119,11 +140,17 @@ parseWelcome = parseMaybe $ withObject "message" $ \o -> do
 awaitWelcome :: Logger -> WS.Connection -> IO Welcome
 awaitWelcome logger conn = do
     msg <- WS.receiveData conn :: IO BL.ByteString
-    case decode msg >>= parseWelcome of
-        Just welcome -> pure welcome
-        Nothing -> do
-            logL logger WARNING "Expected a welcome message, waiting for the next one."
+    case eitherDecode msg :: Either String Value of
+        Left err -> do
+            logL logger WARNING ("Could not decode message: " ++ err)
             awaitWelcome logger conn
+        Right v -> do
+            logL logger DEBUG ("Received message:\n" ++ prettyValue v)
+            case parseWelcome v of
+                Just welcome -> pure welcome
+                Nothing -> do
+                    logL logger WARNING "Expected a welcome message, waiting for the next one."
+                    awaitWelcome logger conn
 
 client :: WS.ClientApp ()
 client conn = do
@@ -131,6 +158,7 @@ client conn = do
     logL logger INFO "Successfully connected to server."
 
     welcome <- awaitWelcome logger conn
+
     reqID <- newIORef 1
     tables <- newIORef (Map.fromList [(tableID t, t) | t <- welcomeTables welcome])
 
@@ -144,6 +172,9 @@ client conn = do
                 }
 
     logL logger INFO "Received welcome message"
+    mapM_
+        (\tableID -> send c "tableReattend" (object ["tableId" .= tableID]))
+        (welcomePlayingAtTables welcome)
 
     r <-
         try

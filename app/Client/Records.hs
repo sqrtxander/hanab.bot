@@ -26,6 +26,7 @@ data Table = Table
     { tableOwner :: String
     , tablePasswordProtected :: Bool
     , tablePhase :: String
+    , tablePlayerNames :: [String]
     , tableMaxPlayers :: Int
     , tableID :: Int
     }
@@ -39,11 +40,12 @@ instance FromJSON Table where
             <$> owner .: "username"
             <*> o .: "passwordProtected"
             <*> phase .: "type"
+            <*> o .: "playerNames"
             <*> settings .: "maxPlayers"
             <*> o .: "tableId"
 
 data TableRemoved where
-  TableRemoved :: {tableRemovedID :: Int} -> TableRemoved
+    TableRemoved :: {tableRemovedID :: Int} -> TableRemoved
 instance FromJSON TableRemoved where
     parseJSON = withObject "TableRemoved" $ \o -> do
         TableRemoved
