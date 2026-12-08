@@ -3,10 +3,13 @@
 
 module Client (client, module Client.Records) where
 
+import Card
 import Client.Records
+import Game
+import Player
 
 import Control.Exception (try)
-import Control.Monad (forever, guard)
+import Control.Monad (foldM, forever, guard)
 import Data.Aeson
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.Aeson.KeyMap qualified as KM
@@ -16,10 +19,12 @@ import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe)
+import Data.Sequence qualified as Seq
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 import Network.WebSockets qualified as WS
 import System.Log.Logger
+import Text.Pretty.Simple (pShow)
 
 data Client = Client
     { clientLogger :: Logger
@@ -27,6 +32,8 @@ data Client = Client
     , clientReqID :: IORef Int
     , clientUsername :: String
     , clientTables :: IORef (Map Int Table)
+    , clientPending :: IORef (Map Int (Maybe Value -> IO ()))
+    , clientGames :: IORef (Map Int Game)
     }
 
 prettyValue :: Value -> String
@@ -35,7 +42,7 @@ prettyValue = TL.unpack . TLE.decodeUtf8 . encodePretty
 handleMessage :: Client -> Value -> IO ()
 handleMessage c@Client{..} (Object obj)
     | Just ev <- KM.lookup "event" obj = handleEvent c ev data'
-    | Just rep <- KM.lookup "reply" obj = handleReply clientLogger rep data' error'
+    | Just rep <- KM.lookup "reply" obj = handleReply c rep data' error'
     | otherwise = logL clientLogger WARNING "Message has neither an \"event\" nor a \"reply\" key."
   where
     data' = KM.lookup "data" obj
@@ -53,24 +60,31 @@ onEvent :: Client -> Value -> Value -> IO ()
 onEvent c@Client{..} "chat" data' =
     case fromJSON data' of
         Success (d :: Chat) -> handleChat c d
-        Error err -> logL clientLogger WARNING ("Bad chat payload: " ++ err)
+        Error err -> logL clientLogger WARNING ("Bad chat data: " ++ err)
 onEvent c@Client{..} "welcome" data' =
     case fromJSON data' of
         Success (d :: Welcome) -> handleWelcome c d
-        Error err -> logL clientLogger WARNING ("Bad welcome payload: " ++ err)
+        Error err -> logL clientLogger WARNING ("Bad welcome data: " ++ err)
 onEvent c@Client{..} "table" data' =
     case fromJSON data' of
         Success (d :: Table) -> do
             leaveIfAlone c d
             modifyIORef' clientTables (Map.insert (tableID d) d)
-        Error err -> logL clientLogger WARNING ("Bad welcome payload: " ++ err)
+        Error err -> logL clientLogger WARNING ("Bad table data: " ++ err)
 onEvent Client{..} "tableRemoved" data' =
     case fromJSON data' of
         Success (d :: TableRemoved) -> modifyIORef' clientTables (Map.delete (tableRemovedID d))
-        Error err -> logL clientLogger WARNING ("Bad welcome payload: " ++ err)
+        Error err -> logL clientLogger WARNING ("Bad tableRemoved data: " ++ err)
+onEvent c@Client{..} "tableJoined" data' =
+    case fromJSON data' of
+        Success (d :: TableJoined) -> handleTableJoined c d
+        Error err -> logL clientLogger WARNING ("Bad tableJoined data: " ++ err)
+onEvent c@Client{..} "gameState" data' =
+    case fromJSON data' of
+        Success (d :: GameState) -> handleGameState c d
+        Error err -> logL clientLogger WARNING ("Bad gameState data: " ++ err)
 -- onEvent c@Client{..} "warning" data'
 -- onEvent c@Client{..} "error" data'
--- onEvent c@Client{..} "tableJoined" data'
 onEvent Client{..} ev _ = logL clientLogger DEBUG ("Ignoring unhandled event: " ++ show ev ++ ".")
 
 handleChat :: Client -> Chat -> IO ()
@@ -121,15 +135,94 @@ leaveIfAlone c@Client{..} Table{..}
         send c "tableLeave" (object ["tableId" .= tableID])
     | otherwise = pure ()
 
-handleReply :: Logger -> Value -> Maybe Value -> Maybe Value -> IO ()
-handleReply logger rep _data' _error' = logL logger INFO ("Got reply: " ++ show rep)
+handleReply :: Client -> Value -> Maybe Value -> Maybe Value -> IO ()
+handleReply c@Client{..} rep data' error' =
+    case fromJSON rep of
+        Success (reqID :: Int) -> onReply c reqID data' error'
+        Error err -> logL clientLogger WARNING ("Reply field is not a request ID: " ++ show err)
+
+onReply :: Client -> Int -> Maybe Value -> Maybe Value -> IO ()
+onReply Client{..} reqID _ (Just err) =
+    logL clientLogger WARNING ("Request " ++ show reqID ++ " failed: " ++ show err)
+onReply Client{..} reqID data' _ = do
+    handler <- atomicModifyIORef' clientPending (\m -> (Map.delete reqID m, Map.lookup reqID m))
+    case handler of
+        Nothing -> logL clientLogger WARNING ("Received reply for unknown request " ++ show reqID)
+        Just f -> f data'
 
 handleWelcome :: Client -> Welcome -> IO ()
-handleWelcome Client{..} wel = logL clientLogger INFO (show wel)
+handleWelcome Client{..} wel = logL clientLogger WARNING ("Received another welcome payload: " ++ show wel)
+
+handleTableJoined :: Client -> TableJoined -> IO ()
+handleTableJoined c TableJoined{tableJoinedStage = "replay", ..} =
+    send c "tableUnattend" (object ["tableId" .= tableJoinedTableID])
+handleTableJoined c TableJoined{..}
+    | tableJoinedStage == "justStarted" || tableJoinedStage == "playing" =
+        sendWithCallback c "gameInitLoad" (object ["tableId" .= tableJoinedTableID]) (handleGameInit tableJoinedTableID)
+    | otherwise = pure ()
+
+handleGameInit :: Int -> Client -> Maybe Value -> IO ()
+handleGameInit tableID c@Client{..} (Just data') =
+    case fromJSON data' of
+        Success (d :: GameInit) -> do
+            let game = initGame d
+            atomicModifyIORef' clientGames (\m -> (Map.insert tableID game m, ()))
+            logL clientLogger INFO ("Received game: " ++ show game)
+            send c "gameStateLoad" (object ["tableId" .= tableID])
+        Error err -> logL clientLogger WARNING ("Bad gameInit data: " ++ err)
+handleGameInit _ _ _ = pure ()
+
+getGame :: Client -> Int -> IO (Maybe Game)
+getGame Client{..} tableID = Map.lookup tableID <$> readIORef clientGames
+
+handleGameState :: Client -> GameState -> IO ()
+handleGameState c@Client{..} GameState{..} = do
+    mGame <- getGame c gameStateTableID
+    case mGame of
+        Nothing -> logL clientLogger WARNING ("Received gameState for an unknown game: " ++ show gameStateTableID)
+        Just game -> do
+            case foldM handleGameStateEvent game gameStateEvents of
+                Left err -> logL clientLogger ERROR err
+                Right game' -> do
+                    atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableID game' m, ()))
+                    logL
+                        clientLogger
+                        DEBUG
+                        ("Game state at table " ++ show gameStateTableID ++ ": " ++ TL.unpack (pShow game'))
+
+handleGameStateEvent :: Game -> GameStateEvent -> Either String Game
+handleGameStateEvent
+    game@Game{..}
+    GameStateEvent{gameStateEventType = "draw", ..} =
+        Right
+            game
+                { gameDeckRemaining = gameDeckRemaining - 1
+                , gamePlayers = newPlayers
+                }
+      where
+        (suitIndex, rank) = case gameStateIdentity of
+            Nothing -> (-1, -1)
+            Just CardIdentity{..} -> (cardIdentitySuitIndex, cardIdentityRank)
+        newCard = initCard suitIndex rank
+        newPlayers = Seq.adjust' (\p -> p{playerHand = newCard : playerHand p}) gameStateEventPlayerIndex gamePlayers
+handleGameStateEvent _ GameStateEvent{..} = Left ("Unimplemented game event: " ++ gameStateEventType)
 
 send :: Client -> String -> Value -> IO ()
 send Client{..} request data' = do
     n <- atomicModifyIORef' clientReqID (\i -> (i + 1, i))
+    WS.sendTextData clientConn $
+        encode
+            ( object
+                [ "id" .= n
+                , "request" .= request
+                , "data" .= data'
+                ]
+            )
+
+sendWithCallback :: Client -> String -> Value -> (Client -> Maybe Value -> IO ()) -> IO ()
+sendWithCallback c@Client{..} request data' callback = do
+    n <- atomicModifyIORef' clientReqID (\i -> (i + 1, i))
+    atomicModifyIORef' clientPending (\m -> (Map.insert n (callback c) m, ()))
     WS.sendTextData clientConn $
         encode
             ( object
@@ -169,6 +262,8 @@ client conn = do
 
     reqID <- newIORef 1
     tables <- newIORef (Map.fromList [(tableID t, t) | t <- welcomeTables welcome])
+    pending <- newIORef Map.empty
+    games <- newIORef Map.empty
 
     let c =
             Client
@@ -177,6 +272,8 @@ client conn = do
                 , clientReqID = reqID
                 , clientUsername = welcomeUsername welcome
                 , clientTables = tables
+                , clientPending = pending
+                , clientGames = games
                 }
 
     logL logger INFO "Received welcome message"

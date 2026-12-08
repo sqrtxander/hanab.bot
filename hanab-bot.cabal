@@ -42,6 +42,7 @@ executable hanab-bot
         , http-conduit
         , load-env
         , optparse-applicative
+        , pretty-simple
         , text
         , websockets
         , wuss                  ^>=2.0.2.0

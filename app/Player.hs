@@ -1,9 +1,13 @@
-module Player (Player) where
+module Player (Player (..), initPlayer) where
 
 import Card (Card)
 
 data Player = Player
-    { index :: Int
-    , name :: String
-    , hand :: [Card]
+    { playerIndex :: Int
+    , playerName :: String
+    , playerHand :: [Card]
     }
+    deriving (Show)
+
+initPlayer :: Int -> String -> Player
+initPlayer index name = Player index name []

@@ -1,16 +1,31 @@
-module Card (Card) where
-
-data Suit = Red | Yellow | Green | Blue | Purple
+module Card (Card (..), initCard) where
 
 data Card = Card
-    { suit :: Suit
-    , rank :: Int
-    , touched :: Bool
-    , just_touched :: Bool
-    , possible_suits :: [Suit]
-    , possibleRanks :: [Int]
-    , revealed :: Bool
-    , played :: Bool
-    , discarded :: Bool
-    , failed :: Bool
+    { cardSuitIndex :: Int
+    , cardRank :: Int
+    , cardTouched :: Bool
+    , cardJustTouched :: Bool
+    , cardPossibleSuits :: [Int]
+    , cardPossibleRanks :: [Int]
+    , cardRevealed :: Bool
+    , cardPlayed :: Bool
+    , cardDiscarded :: Bool
+    , cardFailed :: Bool
     }
+    deriving (Show)
+
+-- TODO: don't hardcode 5 suits.
+initCard :: Int -> Int -> Card
+initCard suitIndex rank =
+    Card
+        { cardSuitIndex = suitIndex
+        , cardRank = rank
+        , cardTouched = False
+        , cardJustTouched = False
+        , cardPossibleSuits = [0, 1, 2, 3, 4]
+        , cardPossibleRanks = [1, 2, 3, 4, 5]
+        , cardRevealed = False
+        , cardPlayed = False
+        , cardDiscarded = False
+        , cardFailed = False
+        }
