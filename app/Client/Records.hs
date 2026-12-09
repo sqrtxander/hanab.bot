@@ -16,6 +16,7 @@ module Client.Records (
     MisplayEvent (..),
     TurnEvent (..),
     GameState (..),
+    GameFinished (..),
 ) where
 
 import Data.Aeson
@@ -222,3 +223,12 @@ instance FromJSON GameState where
         GameState
             <$> o .: "events"
             <*> o .: "tableId"
+
+newtype GameFinished = GameFinished
+    { gameFinishedTableID :: Int
+    }
+    deriving (Show)
+instance FromJSON GameFinished where
+    parseJSON = withObject "GameFinished" $ \o -> do
+        GameFinished
+            <$> o .: "tableId"

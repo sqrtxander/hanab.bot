@@ -87,6 +87,10 @@ onEvent c@Client{..} "gameEvent" data' =
     case fromJSON data' of
         Success (d :: GameState) -> handleGameState c d
         Error err -> logL clientLogger WARNING ("Bad gameEvent data: " ++ err)
+onEvent c@Client{..} "gameFinished" data' =
+    case fromJSON data' of
+        Success (d :: GameFinished) -> handleGameFinished c d
+        Error err -> logL clientLogger WARNING ("Bad gameFinished data: " ++ err)
 -- onEvent c@Client{..} "warning" data'
 -- onEvent c@Client{..} "error" data'
 onEvent Client{..} ev _ = logL clientLogger DEBUG ("Ignoring unhandled event: " ++ show ev ++ ".")
@@ -294,6 +298,11 @@ decideMove g@Game{..}
   where
     receiverIndex = (gameOurPlayerIndex + 1) `mod` Seq.length gamePlayers
     clueRank = cardRank $ head $ playerHand $ Seq.index gamePlayers receiverIndex
+
+handleGameFinished :: Client -> GameFinished -> IO ()
+handleGameFinished c@Client{..} GameFinished{..} = do
+    send c "tableUnattend" (object ["tableID" .= gameFinishedTableID])
+    atomicModifyIORef' clientGames (\m -> (Map.delete gameFinishedTableID m, ()))
 
 send :: Client -> String -> Value -> IO ()
 send Client{..} request data' = do
