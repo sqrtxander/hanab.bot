@@ -208,7 +208,7 @@ removeCardFromHand order playerIndex game@Game{..} =
   where
     gamePlayers' =
         Seq.adjust'
-            (\p -> p{playerHand = filter (\c -> cardOrder c /= order) (playerHand p)})
+            (\p -> p{playerHand = Seq.filter (\c -> cardOrder c /= order) (playerHand p)})
             playerIndex
             gamePlayers
 
@@ -245,7 +245,7 @@ handleGameEvent game@Game{..} (Draw DrawEvent{..}) =
         Nothing -> (Nothing, Nothing)
         Just CardIdentity{..} -> (Just cardIdentitySuitIndex, Just cardIdentityRank)
     card = initCard suitIndex rank drawEventOrder
-    gamePlayers' = Seq.adjust' (\p -> p{playerHand = card : playerHand p}) drawEventPlayerIndex gamePlayers
+    gamePlayers' = Seq.adjust' (\p -> p{playerHand = card Seq.<| playerHand p}) drawEventPlayerIndex gamePlayers
 handleGameEvent game@Game{..} (Clue ClueEvent{..}) =
     Right
         game
@@ -263,7 +263,7 @@ handleGameEvent game@Game{..} (Clue ClueEvent{..}) =
             | otherwise -> card{cardPossibleSuits = filter (/= color) cardPossibleSuits}
     gamePlayers' =
         Seq.adjust'
-            (\p -> p{playerHand = map updateCard (playerHand p)})
+            (\p -> p{playerHand = fmap updateCard (playerHand p)})
             clueEventReceiverIndex
             gamePlayers
 handleGameEvent game@Game{..} (Discard DiscardEvent{..}) =
@@ -297,7 +297,7 @@ decideMove g@Game{..}
     | gameClueTokens == 0 =
         object
             [ "type" .= ("discard" :: String)
-            , "order" .= cardOrder (head $ playerHand $ ourPlayer g)
+            , "order" .= cardOrder (Seq.index (playerHand $ ourPlayer g) 0)
             ]
     | otherwise =
         object
@@ -311,7 +311,7 @@ decideMove g@Game{..}
             ]
   where
     receiverIndex = (gameOurPlayerIndex + 1) `mod` Seq.length gamePlayers
-    clueRank = cardRank $ head $ playerHand $ Seq.index gamePlayers receiverIndex
+    clueRank = cardRank $ Seq.index (playerHand $ Seq.index gamePlayers receiverIndex) 0
 
 handleGameFinished :: Client -> GameFinished -> IO ()
 handleGameFinished c@Client{..} GameFinished{..} = do
