@@ -13,6 +13,7 @@ module Client.Records (
     DiscardEvent (..),
     Clue (..),
     ClueEvent (..),
+    PlayEvent (..),
     MisplayEvent (..),
     TurnEvent (..),
     GameState (..),
@@ -121,6 +122,7 @@ data GameEvent
     = Draw DrawEvent
     | Discard DiscardEvent
     | Clue ClueEvent
+    | Play PlayEvent
     | Misplay MisplayEvent
     | Turn TurnEvent
     | UnknownEvent String Object
@@ -132,6 +134,7 @@ instance FromJSON GameEvent where
             "draw" -> Draw <$> parseJSON (Object o)
             "discard" -> Discard <$> parseJSON (Object o)
             "clue" -> Clue <$> parseJSON (Object o)
+            "play" -> Play <$> parseJSON (Object o)
             "misplay" -> Misplay <$> parseJSON (Object o)
             "turn" -> Turn <$> parseJSON (Object o)
             other -> pure (UnknownEvent other o)
@@ -188,6 +191,19 @@ instance FromJSON ClueEvent where
             <*> o .: "orders"
             <*> o .: "playerIndex"
             <*> o .: "receiverIndex"
+
+data PlayEvent = PlayEvent
+    { playEventIdentity :: CardIdentity
+    , playEventOrder :: Int
+    , playEventPlayerIndex :: Int
+    }
+    deriving (Show)
+instance FromJSON PlayEvent where
+    parseJSON = withObject "PlayEvent" $ \o -> do
+        PlayEvent
+            <$> o .: "identity"
+            <*> o .: "order"
+            <*> o .: "playerIndex"
 
 data MisplayEvent = MisplayEvent
     { misplayEventIdentity :: CardIdentity

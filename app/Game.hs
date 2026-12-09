@@ -15,7 +15,7 @@ data Game = Game
     , gamePlayers :: Seq Player
     , gameDeckRemaining :: Int
     , gameOurPlayerIndex :: Int
-    , gamePlayStacks :: [Int]
+    , gamePlayStacks :: Seq Int
     , gameDiscardPile :: [Card]
     , gameTurn :: Int
     , gameCurrentPlayerIndex :: Int
@@ -31,7 +31,7 @@ initGame tableID GameInit{..} =
         , gamePlayers = Seq.fromList $ map (initPlayer 0) gameInitPlayerNames
         , gameDeckRemaining = 50
         , gameOurPlayerIndex = gameInitOurPlayerIndex
-        , gamePlayStacks = [0, 0, 0, 0, 0]
+        , gamePlayStacks = Seq.replicate 5 0
         , gameDiscardPile = []
         , gameTurn = 1
         , gameCurrentPlayerIndex = 0

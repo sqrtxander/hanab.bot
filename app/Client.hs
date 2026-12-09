@@ -207,14 +207,14 @@ onGameEvent game@Game{..} (Draw DrawEvent{..}) =
     Right
         game
             { gameDeckRemaining = gameDeckRemaining - 1
-            , gamePlayers = newPlayers
+            , gamePlayers = gamePlayers'
             }
   where
     (suitIndex, rank) = case drawEventIdentity of
-        Nothing -> (-1, -1)
-        Just CardIdentity{..} -> (cardIdentitySuitIndex, cardIdentityRank)
-    newCard = initCard suitIndex rank drawEventOrder
-    newPlayers = Seq.adjust' (\p -> p{playerHand = newCard : playerHand p}) drawEventPlayerIndex gamePlayers
+        Nothing -> (Nothing, Nothing)
+        Just CardIdentity{..} -> (Just cardIdentitySuitIndex, Just cardIdentityRank)
+    card = initCard suitIndex rank drawEventOrder
+    gamePlayers' = Seq.adjust' (\p -> p{playerHand = card : playerHand p}) drawEventPlayerIndex gamePlayers
 onGameEvent game@Game{..} (Clue ClueEvent{..}) =
     Right
         game
@@ -225,9 +225,7 @@ onGameEvent game@Game{..} (Clue ClueEvent{..}) =
     updateCardRank rank card@Card{..}
         | cardOrder `elem` clueEventOrders =
             card
-                { cardRank = rank
-                , cardTouched = True
-                , cardJustTouched = True
+                { cardRank = Just rank
                 , cardPossibleRanks = [rank]
                 }
         | otherwise =
@@ -237,9 +235,7 @@ onGameEvent game@Game{..} (Clue ClueEvent{..}) =
     updateCardColor color card@Card{..}
         | cardOrder `elem` clueEventOrders =
             card
-                { cardSuitIndex = color
-                , cardTouched = True
-                , cardJustTouched = True
+                { cardSuitIndex = Just color
                 , cardPossibleSuits = [color]
                 }
         | otherwise =
@@ -247,8 +243,16 @@ onGameEvent game@Game{..} (Clue ClueEvent{..}) =
                 { cardPossibleSuits = filter (/= color) cardPossibleSuits
                 }
     gamePlayers' = case clueEventClue of
-        ColorClue color -> Seq.adjust' (\p -> p{playerHand = map (updateCardColor color) (playerHand p)}) clueEventReceiverIndex gamePlayers
-        RankClue rank -> Seq.adjust' (\p -> p{playerHand = map (updateCardRank rank) (playerHand p)}) clueEventReceiverIndex gamePlayers
+        ColorClue color ->
+            Seq.adjust'
+                (\p -> p{playerHand = map (updateCardColor color) (playerHand p)})
+                clueEventReceiverIndex
+                gamePlayers
+        RankClue rank ->
+            Seq.adjust'
+                (\p -> p{playerHand = map (updateCardRank rank) (playerHand p)})
+                clueEventReceiverIndex
+                gamePlayers
 onGameEvent game@Game{..} (Discard DiscardEvent{..}) =
     Right
         game
@@ -257,8 +261,38 @@ onGameEvent game@Game{..} (Discard DiscardEvent{..}) =
             , gameDiscardPile = gameDiscardPile'
             }
   where
-    gamePlayers' = Seq.adjust' (\p -> p{playerHand = filter (\c -> cardOrder c /= discardEventOrder) (playerHand p)}) discardEventPlayerIndex gamePlayers
-    gameDiscardPile' = initCard (cardIdentitySuitIndex discardEventIdentity) (cardIdentityRank discardEventIdentity) discardEventOrder : gameDiscardPile
+    gamePlayers' =
+        Seq.adjust'
+            (\p -> p{playerHand = filter (\c -> cardOrder c /= discardEventOrder) (playerHand p)})
+            discardEventPlayerIndex
+            gamePlayers
+    gameDiscardPile' =
+        initCard
+            (Just $ cardIdentitySuitIndex discardEventIdentity)
+            (Just $ cardIdentityRank discardEventIdentity)
+            discardEventOrder
+            : gameDiscardPile
+onGameEvent game@Game{..} (Play PlayEvent{..}) =
+    Right
+        game
+            { gameClueTokens = gameClueTokens'
+            , gamePlayers = gamePlayers'
+            , gamePlayStacks = gamePlayStacks'
+            }
+  where
+    gameClueTokens' = case cardIdentityRank playEventIdentity of
+        5 -> gameClueTokens + 1
+        _ -> gameClueTokens
+    gamePlayers' =
+        Seq.adjust'
+            (\p -> p{playerHand = filter (\c -> cardOrder c /= playEventOrder) (playerHand p)})
+            playEventPlayerIndex
+            gamePlayers
+    gamePlayStacks' =
+        Seq.adjust'
+            (\_ -> cardIdentityRank playEventIdentity)
+            (cardIdentitySuitIndex playEventIdentity)
+            gamePlayStacks
 onGameEvent game@Game{..} (Misplay MisplayEvent{..}) =
     Right
         game
@@ -267,8 +301,17 @@ onGameEvent game@Game{..} (Misplay MisplayEvent{..}) =
             , gameDiscardPile = gameDiscardPile'
             }
   where
-    gamePlayers' = Seq.adjust' (\p -> p{playerHand = filter (\c -> cardOrder c /= misplayEventOrder) (playerHand p)}) misplayEventPlayerIndex gamePlayers
-    gameDiscardPile' = initCard (cardIdentitySuitIndex misplayEventIdentity) (cardIdentityRank misplayEventIdentity) misplayEventOrder : gameDiscardPile
+    gamePlayers' =
+        Seq.adjust'
+            (\p -> p{playerHand = filter (\c -> cardOrder c /= misplayEventOrder) (playerHand p)})
+            misplayEventPlayerIndex
+            gamePlayers
+    gameDiscardPile' =
+        initCard
+            (Just $ cardIdentitySuitIndex misplayEventIdentity)
+            (Just $ cardIdentityRank misplayEventIdentity)
+            misplayEventOrder
+            : gameDiscardPile
 onGameEvent game (Turn TurnEvent{..}) =
     Right
         game
@@ -301,7 +344,7 @@ decideMove g@Game{..}
 
 handleGameFinished :: Client -> GameFinished -> IO ()
 handleGameFinished c@Client{..} GameFinished{..} = do
-    send c "tableUnattend" (object ["tableID" .= gameFinishedTableID])
+    send c "tableUnattend" (object ["tableId" .= gameFinishedTableID])
     atomicModifyIORef' clientGames (\m -> (Map.delete gameFinishedTableID m, ()))
 
 send :: Client -> String -> Value -> IO ()
