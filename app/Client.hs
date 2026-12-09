@@ -198,25 +198,6 @@ handleGameState c@Client{..} GameState{..} = do
                         True -> send c "playerAction" (object ["tableId" .= gameStateTableID, "action" .= decideMove game'])
                         False -> pure ()
 
--- handleGameEvent :: Client -> GameEvent -> IO ()
--- handleGameEvent c@Client{..} ev = do
---     mGame <- getGame c gameStateTableID
---     case mGame of
---         Nothing -> logL clientLogger WARNING ("Received gameEvent for an unknown game: " ++ show gameStateTableID)
---         Just game -> do
---             case onGameEvent game ev of
---                 Left err -> logL clientLogger ERROR err
---                 Right game' -> do
---                     atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableID game' m, ()))
---                     logL
---                         clientLogger
---                         DEBUG
---                         ("Game state at table " ++ show gameStateTableID ++ ": " ++ TL.unpack (pShow game'))
---                     send c "gameLoaded" (object ["tableId" .= gameStateTableID])
---                     case gameCurrentPlayerIndex game' == gameOurPlayerIndex game' of
---                         True -> send c "playerAction" (object ["tableId" .= gameStateTableID, "action" .= decideMove game'])
---                         False -> pure ()
-
 onGameEvent :: Game -> GameEvent -> Either String Game
 onGameEvent game@Game{..} (Draw DrawEvent{..}) =
     Right
@@ -234,7 +215,7 @@ onGameEvent game@Game{..} (Clue ClueEvent{..}) =
     Right
         game
             { gameClueTokens = gameClueTokens - 1
-            , gamePlayers = newPlayers
+            , gamePlayers = gamePlayers'
             }
   where
     updateCardRank rank card@Card{..}
@@ -261,17 +242,29 @@ onGameEvent game@Game{..} (Clue ClueEvent{..}) =
             card
                 { cardPossibleSuits = filter (/= color) cardPossibleSuits
                 }
-    newPlayers = case clueEventClue of
+    gamePlayers' = case clueEventClue of
         ColorClue color -> Seq.adjust' (\p -> p{playerHand = map (updateCardColor color) (playerHand p)}) clueEventReceiverIndex gamePlayers
         RankClue rank -> Seq.adjust' (\p -> p{playerHand = map (updateCardRank rank) (playerHand p)}) clueEventReceiverIndex gamePlayers
 onGameEvent game@Game{..} (Discard DiscardEvent{..}) =
     Right
         game
             { gameClueTokens = gameClueTokens + 1
-            , gamePlayers = newGamePlayers
+            , gamePlayers = gamePlayers'
+            , gameDiscardPile = gameDiscardPile'
             }
   where
-    newGamePlayers = Seq.adjust' (\p -> p{playerHand = filter (\c -> cardOrder c /= discardEventOrder) (playerHand p)}) discardEventPlayerIndex gamePlayers
+    gamePlayers' = Seq.adjust' (\p -> p{playerHand = filter (\c -> cardOrder c /= discardEventOrder) (playerHand p)}) discardEventPlayerIndex gamePlayers
+    gameDiscardPile' = initCard (cardIdentitySuitIndex discardEventIdentity) (cardIdentityRank discardEventIdentity) discardEventOrder : gameDiscardPile
+onGameEvent game@Game{..} (Misplay MisplayEvent{..}) =
+    Right
+        game
+            { gameStrikes = gameStrikes + 1
+            , gamePlayers = gamePlayers'
+            , gameDiscardPile = gameDiscardPile'
+            }
+  where
+    gamePlayers' = Seq.adjust' (\p -> p{playerHand = filter (\c -> cardOrder c /= misplayEventOrder) (playerHand p)}) misplayEventPlayerIndex gamePlayers
+    gameDiscardPile' = initCard (cardIdentitySuitIndex misplayEventIdentity) (cardIdentityRank misplayEventIdentity) misplayEventOrder : gameDiscardPile
 onGameEvent game (Turn TurnEvent{..}) =
     Right
         game
