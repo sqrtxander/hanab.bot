@@ -1,6 +1,6 @@
 {-# LANGUAGE RecordWildCards #-}
 
-module Game (Game (..), initGame) where
+module Game (Game (..), initGame, ourPlayer) where
 
 import Card (Card)
 import Client.Records (GameInit (..))
@@ -19,11 +19,12 @@ data Game = Game
     , gameDiscardPile :: [Card]
     , gameTurn :: Int
     , gameCurrentPlayerIndex :: Int
+    , gameTableID :: Int
     }
     deriving (Show)
 
-initGame :: GameInit -> Game
-initGame GameInit{..} =
+initGame :: Int -> GameInit -> Game
+initGame tableID GameInit{..} =
     Game
         { gameClueTokens = 8
         , gameStrikes = 0
@@ -34,4 +35,8 @@ initGame GameInit{..} =
         , gameDiscardPile = []
         , gameTurn = 1
         , gameCurrentPlayerIndex = 0
+        , gameTableID = tableID
         }
+
+ourPlayer :: Game -> Player
+ourPlayer Game{..} = Seq.index gamePlayers gameOurPlayerIndex

@@ -8,7 +8,12 @@ module Client.Records (
     Chat (..),
     GameInit (..),
     CardIdentity (..),
-    GameStateEvent (..),
+    GameEvent (..),
+    DrawEvent (..),
+    DiscardEvent (..),
+    Clue (..),
+    ClueEvent (..),
+    TurnEvent (..),
     GameState (..),
 ) where
 
@@ -110,23 +115,89 @@ instance FromJSON CardIdentity where
             <$> o .: "rank"
             <*> o .: "suitIndex"
 
-data GameStateEvent = GameStateEvent
-    { gameStateIdentity :: Maybe CardIdentity
-    , gameStateEventOrder :: Int
-    , gameStateEventPlayerIndex :: Int
-    , gameStateEventType :: String
+data GameEvent
+    = Draw DrawEvent
+    | Discard DiscardEvent
+    | Clue ClueEvent
+    | Turn TurnEvent
+    | UnknownEvent String Object
+    deriving (Show)
+instance FromJSON GameEvent where
+    parseJSON = withObject "GameEvent" $ \o -> do
+        typ <- o .: "type"
+        case typ :: String of
+            "draw" -> Draw <$> parseJSON (Object o)
+            "discard" -> Discard <$> parseJSON (Object o)
+            "clue" -> Clue <$> parseJSON (Object o)
+            "turn" -> Turn <$> parseJSON (Object o)
+            other -> pure (UnknownEvent other o)
+
+data DrawEvent = DrawEvent
+    { drawEventIdentity :: Maybe CardIdentity
+    , drawEventOrder :: Int
+    , drawEventPlayerIndex :: Int
     }
     deriving (Show)
-instance FromJSON GameStateEvent where
-    parseJSON = withObject "GameStateEvent" $ \o -> do
-        GameStateEvent
+instance FromJSON DrawEvent where
+    parseJSON = withObject "DrawEvent" $ \o -> do
+        DrawEvent
             <$> o .:? "identity"
             <*> o .: "order"
             <*> o .: "playerIndex"
-            <*> o .: "type"
+
+data DiscardEvent = DiscardEvent
+    { discardEventIdentity :: CardIdentity
+    , discardEventOrder :: Int
+    , discardEventPlayerIndex :: Int
+    }
+    deriving (Show)
+instance FromJSON DiscardEvent where
+    parseJSON = withObject "DiscardEvent" $ \o -> do
+        DiscardEvent
+            <$> o .: "identity"
+            <*> o .: "order"
+            <*> o .: "playerIndex"
+
+data Clue
+    = ColorClue Int
+    | RankClue Int
+    deriving (Show)
+instance FromJSON Clue where
+    parseJSON = withObject "ClueEvent" $ \o -> do
+        typ <- o .: "type"
+        case typ :: String of
+            "color" -> ColorClue <$> o .: "color"
+            "rank" -> RankClue <$> o .: "rank"
+            other -> fail ("Unknown clue type: " ++ other)
+
+data ClueEvent = ClueEvent
+    { clueEventClue :: Clue
+    , clueEventOrders :: [Int]
+    , clueEventPlayerIndex :: Int
+    , clueEventReceiverIndex :: Int
+    }
+    deriving (Show)
+instance FromJSON ClueEvent where
+    parseJSON = withObject "ClueEvent" $ \o -> do
+        ClueEvent
+            <$> o .: "clue"
+            <*> o .: "orders"
+            <*> o .: "playerIndex"
+            <*> o .: "receiverIndex"
+
+data TurnEvent = TurnEvent
+    { turnEventCurrentPlayerIndex :: Int
+    , turnEventTurn :: Int
+    }
+    deriving (Show)
+instance FromJSON TurnEvent where
+    parseJSON = withObject "TurnEvent" $ \o -> do
+        TurnEvent
+            <$> o .: "currentPlayerIndex"
+            <*> o .: "turn"
 
 data GameState = GameState
-    { gameStateEvents :: [GameStateEvent]
+    { gameStateEvents :: [GameEvent]
     , gameStateTableID :: Int
     }
     deriving (Show)
