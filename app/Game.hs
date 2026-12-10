@@ -68,23 +68,23 @@ instance ToJSON Clue where
             ]
 
 data Move
-    = MClue {moveReceiverIndex :: Int, moveClue :: Clue}
-    | MDiscard {moveOrder :: Int}
-    | MPlay {moveOrder :: Int}
+    = MoveClue {moveReceiverIndex :: Int, moveClue :: Clue}
+    | MoveDiscard {moveOrder :: Int}
+    | MovePlay {moveOrder :: Int}
 
 instance ToJSON Move where
-    toJSON MClue{..} =
+    toJSON MoveClue{..} =
         object
             [ "type" .= ("clue" :: String)
             , "receiverIndex" .= moveReceiverIndex
             , "clue" .= toJSON moveClue
             ]
-    toJSON MDiscard{..} =
+    toJSON MoveDiscard{..} =
         object
             [ "type" .= ("discard" :: String)
             , "order" .= moveOrder
             ]
-    toJSON MPlay{..} =
+    toJSON MovePlay{..} =
         object
             [ "type" .= ("play" :: String)
             , "order" .= moveOrder

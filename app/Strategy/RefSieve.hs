@@ -1,21 +1,35 @@
-{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 
 module Strategy.RefSieve (RefSieve) where
 
+import Data.Foldable (toList)
+import Data.Maybe (listToMaybe, mapMaybe)
 import Data.Sequence qualified as Seq
-import Game (Clue (..), ClueEvent (..), Move (..))
+import Game (
+    Clue (..),
+    ClueEvent (..),
+    DiscardEvent (..),
+    DrawEvent (..),
+    MisplayEvent (..),
+    Move (..),
+    PlayEvent (..),
+    TurnEvent (..),
+ )
 import Strategy
 
 data RefSieveCard = RefSieveCard
     { refSieveCardClued :: Bool
-    , refSieveCardChop :: Bool
+    , refSieveCardPTD :: Bool
+    , refSieveCardPlayable :: Bool
     }
     deriving (Show)
 
 data RefSievePlayer = RefSievePlayer
-    {
+    { refSievePlayerChopIndex :: Maybe Int
+    , refSievePlayerCluedSince :: Bool
+    , refSievePlayerHasSafe :: Bool
     }
     deriving (Show)
 
@@ -24,23 +38,529 @@ data RefSieveGame = RefSieveGame
     }
     deriving (Show)
 
-refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
-refSieveInterpretClue game ClueEvent{clueEventClue = ColorClue color, ..} = game
-refSieveInterpretClue game ClueEvent{clueEventClue = RankClue rank, ..} = game
+-- | Every possible suit/rank identity would play on the stacks right now.
+refSieveIsKnownPlayable :: Game RefSieve -> Card RefSieve -> Bool
+refSieveIsKnownPlayable Game{..} Card{..} =
+    not (null cardPossibleSuits)
+        && not (null cardPossibleRanks)
+        && and
+            [ Seq.index gamePlayStacks suit + 1 == rank
+            | suit <- cardPossibleSuits
+            , rank <- cardPossibleRanks
+            ]
 
+-- | Every possible suit/rank identity has already been played on its stack.
+refSieveIsKnownTrash :: Game RefSieve -> Card RefSieve -> Bool
+refSieveIsKnownTrash Game{..} Card{..} =
+    not (null cardPossibleSuits)
+        && not (null cardPossibleRanks)
+        && and
+            [ rank <= Seq.index gamePlayStacks suit
+            | suit <- cardPossibleSuits
+            , rank <- cardPossibleRanks
+            ]
+
+-- | True when the hand has a known play or a known safe discard.
+refSieveHasSafeAction :: Game RefSieve -> Seq.Seq (Card RefSieve) -> Bool
+refSieveHasSafeAction game =
+    any $ \card ->
+        let RefSieveCard{..} = cardStrategy card
+         in refSieveCardPlayable
+                || refSieveIsKnownPlayable game card
+                || refSieveIsKnownTrash game card
+
+refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
+-- Color clues are (usually) referential play clues
+-- The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
+--     In the common case where slot #1 is chop, this means that the Focus is the leftmost newly clued card not on slot #1 if there is one, otherwise it's slot #1.
+-- The Target of a Referential Play Clue is the previously unclued card to the left of the Focus, wrapping around if necessary.
+--     As a consequence, when chop is on slot #1, the only way to give a Wraparound is to give a color clue that newly touches only slot #1. If the clue touches any other previously unclued card, it will be focused on that card instead, so it will not be a Wraparound.
+--
+-- Mark all clued cards with refSieveCardClued = True
+-- Mark the target card with refSieveCardPlayable = True if one exists.
+-- Update the receiver's refSievePlayerHasSafe from their hand after the clue.
+--
+-- Exceptions:
+-- Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
+refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
+    game
+        { gamePlayers =
+            Seq.adjust'
+                ( \p ->
+                    p
+                        { playerHand = updatedHand
+                        , playerStrategy =
+                            (playerStrategy p)
+                                { refSievePlayerHasSafe = refSieveHasSafeAction game updatedHand
+                                }
+                        }
+                )
+                clueEventReceiverIndex
+                gamePlayers
+        }
+  where
+    receiverHand = playerHand (Seq.index gamePlayers clueEventReceiverIndex)
+    chopIndex = refSievePlayerChopIndex $ playerStrategy (Seq.index gamePlayers clueEventReceiverIndex)
+    handSize = Seq.length receiverHand
+    enumeratedReceiverHand = Seq.zip (Seq.fromList [0 .. handSize - 1]) receiverHand
+    isUnclued c = not (refSieveCardClued (cardStrategy c))
+    isNewlyTouched c =
+        (cardOrder c `elem` clueEventOrders) && isUnclued c
+    isFillIn =
+        any
+            ( \c ->
+                cardOrder c `elem` clueEventOrders
+                    && not (isUnclued c)
+                    && (refSieveIsKnownPlayable game c || refSieveIsKnownTrash game c)
+            )
+            receiverHand
+    uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
+    newTouchedIndexes = fst <$> Seq.filter (isNewlyTouched . snd) enumeratedReceiverHand
+    focusIndex
+        | isFillIn || null newTouchedIndexes = Nothing
+        | otherwise =
+            let rightOfChop = case chopIndex of
+                    Nothing -> Seq.empty
+                    Just c -> Seq.filter (> c) newTouchedIndexes
+             in Just . minimum $
+                    if null rightOfChop then newTouchedIndexes else rightOfChop
+    targetIndex = do
+        focus <- focusIndex
+        pos <- Seq.elemIndexL focus uncluedIndexes
+        let prevPos =
+                if pos == 0
+                    then Seq.length uncluedIndexes - 1
+                    else pos - 1
+        Just (Seq.index uncluedIndexes prevPos)
+    updateCard idx card@Card{..} =
+        let touched = cardOrder `elem` clueEventOrders
+            referred = Just idx == targetIndex
+            RefSieveCard{..} = cardStrategy
+         in card
+                { cardStrategy =
+                    cardStrategy
+                        { refSieveCardClued = refSieveCardClued || touched
+                        , refSieveCardPlayable = refSieveCardPlayable || referred
+                        }
+                }
+    updatedHand = Seq.mapWithIndex updateCard receiverHand
+
+-- Rank clues are (usually) referential discard clues
+-- The Focus of a Referential Discard Clue is a bit more complicated—although the Focus is usually leftmost, a Referential Discard Clue never means to discard one of the cards it touches.
+--     For example, a Referential Discard Clue that newly touches two consecutive cards does not target the right card of the two consecutive cards. That card is touched by the clue. The Target is actually the previously unclued card to the right of that card.
+-- The Target of a Referential Discard Clue is the previously unclued card to the right of the Focus. If there is no card to the right of the Focus, then the clue has no target and it means to Lock.
+-- The Focus of a Referential Discard Clue is the leftmost newly touched card that's on chop or to the right of chop; ignore cards whose Target (that is, the previously unclued card to the right) is also newly touched. (Referential Discard Clues which only touch cards to the left of chop are currently ill-defined.)
+--
+-- Mark all clued cards with refSieveCardClued = True
+-- Update the player's chop index to the target index. If there is no target update the chop index to Nothing
+-- Update the receiver's refSievePlayerHasSafe from their hand after the clue.
+--
+-- Exceptions:
+-- Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
+-- Playable Rank: When all of the cards of a particular rank are playable or trash, a clue of that rank is not a Referential Discard Clue; it just means to play the touched cards.
+refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..} =
+    game
+        { gamePlayers =
+            Seq.adjust'
+                ( \p ->
+                    p
+                        { playerHand = updatedHand
+                        , playerStrategy =
+                            (playerStrategy p)
+                                { refSievePlayerChopIndex = newChopIndex
+                                , refSievePlayerHasSafe = refSieveHasSafeAction game updatedHand
+                                }
+                        }
+                )
+                clueEventReceiverIndex
+                gamePlayers
+        }
+  where
+    receiver = Seq.index gamePlayers clueEventReceiverIndex
+    receiverHand = playerHand receiver
+    chopIndex = refSievePlayerChopIndex (playerStrategy receiver)
+    handSize = Seq.length receiverHand
+    enumeratedReceiverHand = Seq.zip (Seq.fromList [0 .. handSize - 1]) receiverHand
+    isUnclued c = not (refSieveCardClued (cardStrategy c))
+    isNewlyTouched c =
+        (cardOrder c `elem` clueEventOrders) && isUnclued c
+    isFillIn =
+        any
+            ( \c ->
+                cardOrder c `elem` clueEventOrders
+                    && not (isUnclued c)
+                    && (refSieveIsKnownPlayable game c || refSieveIsKnownTrash game c)
+            )
+            receiverHand
+    isPlayableRank =
+        and
+            [ let top = Seq.index gamePlayStacks suit
+               in rank <= top || top + 1 == rank
+            | suit <- [0, 1, 2, 3, 4]
+            ]
+    uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
+    newTouchedIndexes = fst <$> Seq.filter (isNewlyTouched . snd) enumeratedReceiverHand
+    uncluedRightOf idx = case Seq.findIndexL (> idx) uncluedIndexes of
+        Just i -> Just (Seq.index uncluedIndexes i)
+        Nothing -> Nothing
+    onOrRightOfChop idx = case chopIndex of
+        Just c -> idx >= c
+        Nothing -> False
+    isValidFocus idx =
+        onOrRightOfChop idx
+            && case uncluedRightOf idx of
+                Nothing -> True
+                Just t -> t `notElem` newTouchedIndexes
+    focusCandidates = Seq.filter isValidFocus newTouchedIndexes
+    focusIndex
+        | isFillIn || isPlayableRank || null focusCandidates = Nothing
+        | otherwise = Just (minimum focusCandidates)
+    targetIndex = focusIndex >>= uncluedRightOf
+    newChopIndex
+        | isFillIn || isPlayableRank = chopIndex
+        | otherwise = targetIndex
+    updateCard card@Card{..}
+        | cardOrder `elem` clueEventOrders =
+            card
+                { cardStrategy =
+                    cardStrategy
+                        { refSieveCardClued = True
+                        , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
+                        }
+                }
+        | otherwise = card
+    updatedHand = fmap updateCard receiverHand
+
+refSieveInterpretDiscard :: Game RefSieve -> DiscardEvent -> Game RefSieve
+refSieveInterpretDiscard game _ = game
+
+refSieveInterpretPlay :: Game RefSieve -> PlayEvent -> Game RefSieve
+refSieveInterpretPlay game _ = game
+
+refSieveInterpretMisplay :: Game RefSieve -> MisplayEvent -> Game RefSieve
+refSieveInterpretMisplay game _ = game
+
+-- On drawing a card the chop index is set back to 0
+refSieveInterpretDraw :: Game RefSieve -> DrawEvent -> Game RefSieve
+refSieveInterpretDraw game@Game{..} DrawEvent{..} =
+    game
+        { gamePlayers =
+            Seq.adjust'
+                (\p -> p{playerStrategy = (playerStrategy p){refSievePlayerChopIndex = Just 0}})
+                drawEventPlayerIndex
+                gamePlayers
+        }
+
+-- | Grant a player PTD on their chop if they haven't been clued since their last turn
+refSieveInterpretTurn :: Game RefSieve -> TurnEvent -> Game RefSieve
+refSieveInterpretTurn game@Game{..} TurnEvent{..} =
+    game
+        { gamePlayers = gamePlayers'
+        }
+  where
+    updateCardPTD val card@Card{..} = card{cardStrategy = cardStrategy{refSieveCardPTD = val}}
+    updateHandPTD player@Player{..}
+        | refSievePlayerCluedSince playerStrategy = player
+        | Just chopIndex <- refSievePlayerChopIndex playerStrategy =
+            player
+                { playerHand = Seq.adjust' (updateCardPTD True) chopIndex playerHand
+                }
+        | otherwise = player
+    gamePlayers' = Seq.adjust' updateHandPTD turnEventCurrentPlayerIndex gamePlayers
+
+{- | A player is only allowed to discard their chop if they have no alternative safe actions.
+If we have a playable card we should play it if the next player has a safe move or their chop is trash / not critical
+If a player has a playable card that is neither known playable nor been referentially play clued, we should clue the unclued color to the right of the card provided it is not blocked (would target the wrong card)
+If a player has a clued card that is trash but the player doesn't know it's trash, we should send a fill in clue to avoid a bomb
+If a player has a critical card on chop, they have no safe move, and there is no other way to get them to play a different card, we should save the card with a referential discard clue (if it works)
+
+If there are 8 clue tokens, you are not allowed to discard
+If there are 0 clue tokens, you are not allowed to give a clue
+-}
 refSieveDecideMove :: Game RefSieve -> Move
 refSieveDecideMove g@Game{..}
-    | gameClueTokens == 0 =
-        MDiscard
-            { moveOrder = cardOrder (Seq.index (playerHand $ ourPlayer g) 0)
-            }
-    | otherwise = case cardRank (Seq.index (playerHand $ Seq.index gamePlayers receiverIndex) 0) of
-        Nothing -> MDiscard{moveOrder = cardOrder (Seq.index (playerHand $ ourPlayer g) 0)}
-        Just clueRank -> MClue{moveReceiverIndex = receiverIndex, moveClue = RankClue clueRank}
+    | Just move <- maybeFillInClue = move
+    | Just move <- maybePlayClue = move
+    | Just move <- maybeSaveClue = move
+    | Just move <- maybePlay = move
+    | Just move <- maybeSafeDiscard = move
+    | Just move <- maybeChopDiscard = move
+    | Just move <- maybeForcedPlay = move
+    | otherwise =
+        MoveDiscard{moveOrder = cardOrder (Seq.index ourHand 0)}
   where
-    receiverIndex = (gameOurPlayerIndex + 1) `mod` Seq.length gamePlayers
+    playerCount = Seq.length gamePlayers
+    ourIdx = gameOurPlayerIndex
+    nextIdx = (ourIdx + 1) `mod` playerCount
+    us = ourPlayer g
+    ourHand = playerHand us
+    ourStrat = playerStrategy us
+    nextPlayer = Seq.index gamePlayers nextIdx
+    otherIndices = [(ourIdx + offset) `mod` playerCount | offset <- [1 .. playerCount - 1]]
 
--- interpretDiscard :: Game -> DiscardEvent -> Game
+    isActuallyPlayable card = case (cardSuitIndex card, cardRank card) of
+        (Just suit, Just rank) -> Seq.index gamePlayStacks suit + 1 == rank
+        _ -> False
+    isActuallyTrash card = case (cardSuitIndex card, cardRank card) of
+        (Just suit, Just rank) -> rank <= Seq.index gamePlayStacks suit
+        _ -> False
+    isActuallyCritical card = case (cardSuitIndex card, cardRank card) of
+        (Just suit, Just rank) ->
+            Seq.index gamePlayStacks suit < rank
+                && discardedCount suit rank == copiesOfRank rank - 1
+        _ -> False
+    copiesOfRank 1 = 3
+    copiesOfRank 5 = 1
+    copiesOfRank rank
+        | rank >= 2 && rank <= 4 = 2
+        | otherwise = 0
+    discardedCount suit rank =
+        length $
+            Seq.filter
+                (\c -> cardSuitIndex c == Just suit && cardRank c == Just rank)
+                gameDiscardPile
+
+    isOurPlayable card =
+        refSieveCardPlayable (cardStrategy card)
+            || refSieveIsKnownPlayable g card
+    isSafeDiscardCard card =
+        refSieveCardPTD (cardStrategy card)
+            || refSieveIsKnownTrash g card
+
+    nextChopSafe =
+        case refSievePlayerChopIndex (playerStrategy nextPlayer) of
+            Nothing -> True
+            Just chopIdx ->
+                let chopCard = Seq.index (playerHand nextPlayer) chopIdx
+                 in isActuallyTrash chopCard || not (isActuallyCritical chopCard)
+    nextAllowsPlay =
+        refSievePlayerHasSafe (playerStrategy nextPlayer) || nextChopSafe
+
+    canClue = gameClueTokens > 0
+    canDiscard = gameClueTokens < 8
+
+    uncluedIndexes hand =
+        fst
+            <$> Seq.filter
+                (not . refSieveCardClued . cardStrategy . snd)
+                (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
+
+    -- Focus card for a play-clue target: unclued card to its right, wrapping.
+    playFocusForTarget hand targetIdx = do
+        let unclued = uncluedIndexes hand
+        pos <- Seq.elemIndexL targetIdx unclued
+        let nextPos =
+                if pos == Seq.length unclued - 1
+                    then 0
+                    else pos + 1
+        pure (Seq.index unclued nextPos)
+
+    playClueTarget hand chopIndex color =
+        let newlyTouched =
+                ( fst
+                    <$> Seq.filter
+                        ( \(_, card) ->
+                            not (refSieveCardClued (cardStrategy card))
+                                && cardSuitIndex card == Just color
+                        )
+                        (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
+                )
+            focus
+                | null newlyTouched = Nothing
+                | otherwise =
+                    let rightOfChop = case chopIndex of
+                            Nothing -> Seq.empty
+                            Just c -> Seq.filter (> c) newlyTouched
+                     in Just . minimum $
+                            if null rightOfChop then newlyTouched else rightOfChop
+            unclued = uncluedIndexes hand
+         in do
+                focusIdx <- focus
+                pos <- Seq.elemIndexL focusIdx unclued
+                let prevPos =
+                        if pos == 0
+                            then Seq.length unclued - 1
+                            else pos - 1
+                pure (Seq.index unclued prevPos)
+
+    colorWouldFillIn hand color =
+        any
+            ( \card ->
+                refSieveCardClued (cardStrategy card)
+                    && cardSuitIndex card == Just color
+                    && ( knownWithPossibles [color] (cardPossibleRanks card) refSieveIsKnownPlayable
+                            || knownWithPossibles [color] (cardPossibleRanks card) refSieveIsKnownTrash
+                       )
+            )
+            hand
+    rankWouldFillIn hand rank =
+        any
+            ( \card ->
+                refSieveCardClued (cardStrategy card)
+                    && cardRank card == Just rank
+                    && ( knownWithPossibles (cardPossibleSuits card) [rank] refSieveIsKnownPlayable
+                            || knownWithPossibles (cardPossibleSuits card) [rank] refSieveIsKnownTrash
+                       )
+            )
+            hand
+    knownWithPossibles suits ranks check =
+        check
+            g
+            ( Card
+                { cardSuitIndex = Nothing
+                , cardRank = Nothing
+                , cardOrder = 0
+                , cardPossibleSuits = suits
+                , cardPossibleRanks = ranks
+                , cardStrategy = initCardInfo @RefSieve
+                }
+            )
+
+    isPlayableRank rank =
+        and
+            [ let top = Seq.index gamePlayStacks suit
+               in rank <= top || top + 1 == rank
+            | suit <- [0, 1, 2, 3, 4]
+            ]
+
+    discardClueTarget hand chopIndex rank
+        | isPlayableRank rank = Nothing
+        | rankWouldFillIn hand rank = Nothing
+        | otherwise =
+            let newlyTouched =
+                    ( fst
+                        <$> Seq.filter
+                            ( \(_, card) ->
+                                not (refSieveCardClued (cardStrategy card))
+                                    && cardRank card == Just rank
+                            )
+                            (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
+                    )
+                unclued = uncluedIndexes hand
+                uncluedRightOf idx = case Seq.findIndexL (> idx) unclued of
+                    Just i -> Just (Seq.index unclued i)
+                    Nothing -> Nothing
+                onOrRightOfChop idx = case chopIndex of
+                    Just c -> idx >= c
+                    Nothing -> False
+                isValidFocus idx =
+                    onOrRightOfChop idx
+                        && case uncluedRightOf idx of
+                            Nothing -> True
+                            Just t -> t `notElem` newlyTouched
+                focusCandidates = Seq.filter isValidFocus newlyTouched
+             in if null focusCandidates
+                    then Nothing
+                    else
+                        let focusIdx = minimum focusCandidates
+                         in -- Just Nothing means Lock; Just (Just t) means chop moves to t
+                            Just (uncluedRightOf focusIdx)
+
+    maybeFillInClue
+        | not canClue = Nothing
+        | otherwise =
+            listToMaybe $
+                concatMap fillInCluesFor otherIndices
+    fillInCluesFor receiverIdx =
+        let hand = playerHand (Seq.index gamePlayers receiverIdx)
+         in mapMaybe (fillInForCard receiverIdx) (toList hand)
+    fillInForCard receiverIdx card
+        | not (refSieveCardClued (cardStrategy card)) = Nothing
+        | not (isActuallyTrash card) = Nothing
+        | refSieveIsKnownTrash g card = Nothing
+        | Just suit <- cardSuitIndex card
+        , knownWithPossibles [suit] (cardPossibleRanks card) refSieveIsKnownTrash =
+            Just MoveClue{moveReceiverIndex = receiverIdx, moveClue = ColorClue suit}
+        | Just rank <- cardRank card
+        , knownWithPossibles (cardPossibleSuits card) [rank] refSieveIsKnownTrash =
+            Just MoveClue{moveReceiverIndex = receiverIdx, moveClue = RankClue rank}
+        | otherwise = Nothing
+
+    maybePlayClue
+        | not canClue = Nothing
+        | otherwise =
+            listToMaybe $
+                concatMap playCluesFor otherIndices
+    playCluesFor receiverIdx =
+        let player = Seq.index gamePlayers receiverIdx
+            hand = playerHand player
+            chopIndex = refSievePlayerChopIndex (playerStrategy player)
+            idxs = [0 .. Seq.length hand - 1]
+         in mapMaybe (playClueForCard receiverIdx hand chopIndex) idxs
+    playClueForCard receiverIdx hand chopIndex targetIdx =
+        let card = Seq.index hand targetIdx
+         in if not (isActuallyPlayable card)
+                || refSieveIsKnownPlayable g card
+                || refSieveCardPlayable (cardStrategy card)
+                then Nothing
+                else do
+                    focusIdx <- playFocusForTarget hand targetIdx
+                    color <- cardSuitIndex (Seq.index hand focusIdx)
+                    if colorWouldFillIn hand color
+                        then Nothing
+                        else case playClueTarget hand chopIndex color of
+                            Just target
+                                | target == targetIdx ->
+                                    Just MoveClue{moveReceiverIndex = receiverIdx, moveClue = ColorClue color}
+                            _ -> Nothing
+
+    maybeSaveClue
+        | not canClue = Nothing
+        | otherwise =
+            listToMaybe $
+                mapMaybe saveClueFor otherIndices
+    saveClueFor receiverIdx =
+        let player = Seq.index gamePlayers receiverIdx
+            hand = playerHand player
+            strat = playerStrategy player
+            chopIndex = refSievePlayerChopIndex strat
+         in do
+                chopIdx <- chopIndex
+                let chopCard = Seq.index hand chopIdx
+                if not (isActuallyCritical chopCard)
+                    || refSievePlayerHasSafe strat
+                    || hasClueablePlayable player
+                    then Nothing
+                    else
+                        listToMaybe
+                            [ MoveClue{moveReceiverIndex = receiverIdx, moveClue = RankClue rank}
+                            | rank <- [1, 2, 3, 4, 5]
+                            , Just _ <- [discardClueTarget hand chopIndex rank]
+                            ]
+    hasClueablePlayable player =
+        any
+            ( \card ->
+                isActuallyPlayable card
+                    && not (refSieveIsKnownPlayable g card)
+                    && not (refSieveCardPlayable (cardStrategy card))
+            )
+            (playerHand player)
+
+    maybePlay =
+        let playable = Seq.filter isOurPlayable ourHand
+         in if not (null playable) && nextAllowsPlay
+                then Just MovePlay{moveOrder = cardOrder (Seq.index playable 0)}
+                else Nothing
+
+    maybeSafeDiscard
+        | not canDiscard = Nothing
+        | otherwise =
+            case Seq.findIndexL isSafeDiscardCard ourHand of
+                Just idx -> Just MoveDiscard{moveOrder = cardOrder (Seq.index ourHand idx)}
+                Nothing -> Nothing
+
+    maybeChopDiscard
+        | not canDiscard = Nothing
+        | refSieveHasSafeAction g ourHand = Nothing
+        | Just chopIdx <- refSievePlayerChopIndex ourStrat =
+            Just MoveDiscard{moveOrder = cardOrder (Seq.index ourHand chopIdx)}
+        | otherwise = Nothing
+
+    maybeForcedPlay =
+        let playable = Seq.filter isOurPlayable ourHand
+         in if null playable
+                then Nothing
+                else Just MovePlay{moveOrder = cardOrder (Seq.index playable 0)}
 
 data RefSieve
 
@@ -48,7 +568,23 @@ instance Strategy RefSieve where
     type CardInfo RefSieve = RefSieveCard
     type PlayerInfo RefSieve = RefSievePlayer
     type GameInfo RefSieve = RefSieveGame
-    initCardInfo = RefSieveCard{refSieveCardClued = False, refSieveCardChop = False}
-    initPlayerInfo = RefSievePlayer{}
+    initCardInfo =
+        RefSieveCard
+            { refSieveCardClued = False
+            , refSieveCardPTD = False
+            , refSieveCardPlayable = False
+            }
+    initPlayerInfo =
+        RefSievePlayer
+            { refSievePlayerChopIndex = Just 0
+            , refSievePlayerCluedSince = False
+            , refSievePlayerHasSafe = False
+            }
     initGameInfo = RefSieveGame{}
+    interpretClue = refSieveInterpretClue
+    interpretDiscard = refSieveInterpretDiscard
+    interpretPlay = refSieveInterpretPlay
+    interpretMisplay = refSieveInterpretMisplay
+    interpretDraw = refSieveInterpretDraw
+    interpretTurn = refSieveInterpretTurn
     decideMove = refSieveDecideMove

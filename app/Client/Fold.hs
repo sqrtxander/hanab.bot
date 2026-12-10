@@ -37,11 +37,13 @@ handleGameEvent game@Game{..} (Draw DrawEvent{..}) =
         Just CardIdentity{..} -> (Just cardIdentitySuitIndex, Just cardIdentityRank)
     card = initCard suitIndex rank drawEventOrder
     gamePlayers' = Seq.adjust' (\p -> p{playerHand = card Seq.<| playerHand p}) drawEventPlayerIndex gamePlayers
-handleGameEvent game@Game{..} (Clue ClueEvent{..}) =
-    ( game
-        { gameClueTokens = gameClueTokens - 1
-        , gamePlayers = gamePlayers'
-        }
+handleGameEvent game@Game{..} (Clue ev@ClueEvent{..}) =
+    ( interpretClue
+        game
+            { gameClueTokens = gameClueTokens - 1
+            , gamePlayers = gamePlayers'
+            }
+        ev
     , []
     )
   where
@@ -58,21 +60,33 @@ handleGameEvent game@Game{..} (Clue ClueEvent{..}) =
             (\p -> p{playerHand = fmap updateCard (playerHand p)})
             clueEventReceiverIndex
             gamePlayers
-handleGameEvent game@Game{..} (Discard DiscardEvent{..}) =
-    (addCardToDiscard' $ removeCardFromHand' game{gameClueTokens = gameClueTokens + 1}, [])
+handleGameEvent game@Game{..} (Discard ev@DiscardEvent{..}) =
+    ( interpretDiscard
+        (addCardToDiscard' $ removeCardFromHand' game{gameClueTokens = gameClueTokens + 1})
+        ev
+    , []
+    )
   where
     removeCardFromHand' = removeCardFromHand discardEventOrder discardEventPlayerIndex
     addCardToDiscard' = addCardToDiscard discardEventOrder discardEventIdentity
-handleGameEvent game@Game{..} (Play PlayEvent{..}) =
-    (addCardToStacks' $ removeCardFromHand' game{gameClueTokens = gameClueTokens'}, [])
+handleGameEvent game@Game{..} (Play ev@PlayEvent{..}) =
+    ( interpretPlay
+        (addCardToStacks' $ removeCardFromHand' game{gameClueTokens = gameClueTokens'})
+        ev
+    , []
+    )
   where
     gameClueTokens' = case cardIdentityRank playEventIdentity of
         5 -> gameClueTokens + 1
         _ -> gameClueTokens
     removeCardFromHand' = removeCardFromHand playEventOrder playEventPlayerIndex
     addCardToStacks' = addCardToStacks playEventIdentity
-handleGameEvent game@Game{..} (Misplay MisplayEvent{..}) =
-    (addCardToDiscard' $ removeCardFromHand' game{gameStrikes = gameStrikes + 1}, [])
+handleGameEvent game@Game{..} (Misplay ev@MisplayEvent{..}) =
+    ( interpretMisplay
+        (addCardToDiscard' $ removeCardFromHand' game{gameStrikes = gameStrikes + 1})
+        ev
+    , []
+    )
   where
     removeCardFromHand' = removeCardFromHand misplayEventOrder misplayEventPlayerIndex
     addCardToDiscard' = addCardToDiscard misplayEventOrder misplayEventIdentity

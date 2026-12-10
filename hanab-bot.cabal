@@ -2,7 +2,7 @@ cabal-version:   3.0
 name:            hanab-bot
 version:         0.1.0.0
 synopsis:
-    A bot that plays hanabi on hanab.live with H-Group conventions
+    A bot that plays hanabi on hanab.live with Referential Sieve conventions
 
 -- description:
 license:         BSD-3-Clause

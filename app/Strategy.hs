@@ -21,7 +21,15 @@ module Strategy (
 
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
-import Game (Move)
+import Game (
+    ClueEvent,
+    DiscardEvent,
+    DrawEvent,
+    MisplayEvent,
+    Move,
+    PlayEvent,
+    TurnEvent,
+ )
 
 class Strategy s where
     type CardInfo s
@@ -30,6 +38,12 @@ class Strategy s where
     initCardInfo :: CardInfo s
     initPlayerInfo :: PlayerInfo s
     initGameInfo :: GameInfo s
+    interpretClue :: Game s -> ClueEvent -> Game s
+    interpretDiscard :: Game s -> DiscardEvent -> Game s
+    interpretPlay :: Game s -> PlayEvent -> Game s
+    interpretMisplay :: Game s -> MisplayEvent -> Game s
+    interpretDraw :: Game s -> DrawEvent -> Game s
+    interpretTurn :: Game s -> TurnEvent -> Game s
     decideMove :: Game s -> Move
 
 type ShowInfo s = (Show (CardInfo s), Show (PlayerInfo s), Show (GameInfo s))
