@@ -24,11 +24,13 @@ foldGameEvents game = foldl step (game, [])
          in (game', warnings ++ eventWarnings)
 
 handleGameEvent :: forall s. (Bot s) => Game s -> GameEvent -> (Game s, [String])
-handleGameEvent game@Game{..} (Draw DrawEvent{..}) =
-    ( game
-        { gameDeckRemaining = gameDeckRemaining - 1
-        , gamePlayers = gamePlayers'
-        }
+handleGameEvent game@Game{..} (Draw ev@DrawEvent{..}) =
+    ( interpretDraw
+        game
+            { gameDeckRemaining = gameDeckRemaining - 1
+            , gamePlayers = gamePlayers'
+            }
+        ev
     , []
     )
   where
@@ -90,11 +92,13 @@ handleGameEvent game@Game{..} (Misplay ev@MisplayEvent{..}) =
   where
     removeCardFromHand' = removeCardFromHand misplayEventOrder misplayEventPlayerIndex
     addCardToDiscard' = addCardToDiscard misplayEventOrder misplayEventIdentity
-handleGameEvent game (Turn TurnEvent{..}) =
-    ( game
-        { gameTurn = turnEventTurn
-        , gameCurrentPlayerIndex = turnEventCurrentPlayerIndex
-        }
+handleGameEvent game (Turn ev@TurnEvent{..}) =
+    ( interpretTurn
+        game
+            { gameTurn = turnEventTurn
+            , gameCurrentPlayerIndex = turnEventCurrentPlayerIndex
+            }
+        ev
     , []
     )
 handleGameEvent game (UnknownEvent event obj) =

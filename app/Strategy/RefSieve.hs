@@ -5,7 +5,7 @@
 module Strategy.RefSieve (RefSieve) where
 
 import Data.Foldable (toList)
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Sequence qualified as Seq
 import Game (
     Clue (..),
@@ -195,7 +195,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..}
     isPlayableRank =
         and
             [ let top = Seq.index gamePlayStacks suit
-               in rank <= top || top + 1 == rank
+               in top + 1 == rank
             | suit <- [0, 1, 2, 3, 4]
             ]
     uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
@@ -240,7 +240,7 @@ refSieveInterpretPlay game _ = game
 refSieveInterpretMisplay :: Game RefSieve -> MisplayEvent -> Game RefSieve
 refSieveInterpretMisplay game _ = game
 
--- On drawing a card the chop index is set back to 0
+-- | Set the chop index back to 0
 refSieveInterpretDraw :: Game RefSieve -> DrawEvent -> Game RefSieve
 refSieveInterpretDraw game@Game{..} DrawEvent{..} =
     game
@@ -276,6 +276,8 @@ If a player has a critical card on chop, they have no safe move, and there is no
 
 If there are 8 clue tokens, you are not allowed to discard
 If there are 0 clue tokens, you are not allowed to give a clue
+If nothing else applies and we cannot discard (8 clues), give a rank save clue:
+  it must not leave a critical card on chop, should prefer not locking, and must not save trash.
 -}
 refSieveDecideMove :: Game RefSieve -> Move
 refSieveDecideMove g@Game{..}
@@ -286,8 +288,10 @@ refSieveDecideMove g@Game{..}
     | Just move <- maybeSafeDiscard = move
     | Just move <- maybeChopDiscard = move
     | Just move <- maybeForcedPlay = move
+    | Just move <- maybeFallbackRankSave = move
+    | Just move <- maybeDesperateRankSave = move
     | otherwise =
-        MoveDiscard{moveOrder = cardOrder (Seq.index ourHand 0)}
+        MoveClue{moveReceiverIndex = nextIdx, moveClue = RankClue lastCardRank}
   where
     playerCount = Seq.length gamePlayers
     ourIdx = gameOurPlayerIndex
@@ -296,7 +300,9 @@ refSieveDecideMove g@Game{..}
     ourHand = playerHand us
     ourStrat = playerStrategy us
     nextPlayer = Seq.index gamePlayers nextIdx
+    nextHand = playerHand nextPlayer
     otherIndices = [(ourIdx + offset) `mod` playerCount | offset <- [1 .. playerCount - 1]]
+    lastCardRank = fromMaybe 1 $ cardRank (Seq.index nextHand (Seq.length nextHand - 1))
 
     isActuallyPlayable card = case (cardSuitIndex card, cardRank card) of
         (Just suit, Just rank) -> Seq.index gamePlayStacks suit + 1 == rank
@@ -519,7 +525,6 @@ refSieveDecideMove g@Game{..}
                 let chopCard = Seq.index hand chopIdx
                 if not (isActuallyCritical chopCard)
                     || refSievePlayerHasSafe strat
-                    || hasClueablePlayable player
                     then Nothing
                     else
                         listToMaybe
@@ -527,14 +532,6 @@ refSieveDecideMove g@Game{..}
                             | rank <- [1, 2, 3, 4, 5]
                             , Just _ <- [discardClueTarget hand chopIndex rank]
                             ]
-    hasClueablePlayable player =
-        any
-            ( \card ->
-                isActuallyPlayable card
-                    && not (refSieveIsKnownPlayable g card)
-                    && not (refSieveCardPlayable (cardStrategy card))
-            )
-            (playerHand player)
 
     maybePlay =
         let playable = Seq.filter isOurPlayable ourHand
@@ -561,6 +558,42 @@ refSieveDecideMove g@Game{..}
          in if null playable
                 then Nothing
                 else Just MovePlay{moveOrder = cardOrder (Seq.index playable 0)}
+
+    -- Stall / 8-clue fallback: rank discard clue that saves non-trash without
+    -- putting critical on the new chop. Prefer a real chop move over Lock.
+    maybeFallbackRankSave
+        | canDiscard = Nothing
+        | not canClue = Nothing
+        | otherwise =
+            listToMaybe (rankSaves False False ++ rankSaves True False)
+    -- Last resort at 8 clues: still never put critical on chop, but may save trash.
+    maybeDesperateRankSave
+        | not canClue = Nothing
+        | otherwise =
+            listToMaybe (rankSaves False True ++ rankSaves True True)
+    rankSaves allowLock allowSaveTrash =
+        concatMap (rankSavesFor allowLock allowSaveTrash) otherIndices
+    rankSavesFor allowLock allowSaveTrash receiverIdx =
+        let player = Seq.index gamePlayers receiverIdx
+            hand = playerHand player
+            chopIndex = refSievePlayerChopIndex (playerStrategy player)
+         in case chopIndex of
+                Nothing -> []
+                Just chopIdx ->
+                    let oldChopCard = Seq.index hand chopIdx
+                     in if not allowSaveTrash && isActuallyTrash oldChopCard
+                            then []
+                            else
+                                [ MoveClue{moveReceiverIndex = receiverIdx, moveClue = RankClue rank}
+                                | rank <- [1, 2, 3, 4, 5]
+                                , Just newChop <- [discardClueTarget hand chopIndex rank]
+                                , case newChop of
+                                    Nothing -> allowLock
+                                    Just targetIdx ->
+                                        not allowLock
+                                            && targetIdx > chopIdx
+                                            && not (isActuallyCritical (Seq.index hand targetIdx))
+                                ]
 
 data RefSieve
 
