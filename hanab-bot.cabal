@@ -24,11 +24,11 @@ executable hanab-bot
     import:           warnings
     main-is:          Main.hs
     other-modules:
-        Card
         Client
         Client.Records
-        Game
-        Player
+        Records
+        Strategy
+        Strategy.RefSieve
 
     -- other-extensions:
     build-depends:

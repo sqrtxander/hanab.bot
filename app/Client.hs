@@ -3,10 +3,9 @@
 
 module Client (client, module Client.Records) where
 
-import Card
 import Client.Records
-import Game
-import Player
+import Records
+import Strategy.RefSieve (RefSieve)
 
 import Control.Exception (try)
 import Control.Monad (foldM, forever, guard)
@@ -33,7 +32,7 @@ data Client = Client
     , clientUsername :: String
     , clientTables :: IORef (Map Int Table)
     , clientPending :: IORef (Map Int (Maybe Value -> IO ()))
-    , clientGames :: IORef (Map Int Game)
+    , clientGames :: IORef (Map Int StrategyGame)
     }
 
 prettyValue :: Value -> String
@@ -173,26 +172,26 @@ handleGameInit :: Int -> Client -> Maybe Value -> IO ()
 handleGameInit tableID c@Client{..} (Just data') =
     case fromJSON data' of
         Success (d :: GameInit) -> do
-            let game = initGame tableID d
-            atomicModifyIORef' clientGames (\m -> (Map.insert tableID game m, ()))
+            let game = (initGame tableID d :: Game RefSieve)
+            atomicModifyIORef' clientGames (\m -> (Map.insert tableID (StrategyGame game) m, ()))
             logL clientLogger INFO ("Received game: " ++ show game)
             send c "gameStateLoad" (object ["tableId" .= tableID])
         Error err -> logL clientLogger WARNING ("Bad gameInit data: " ++ err)
 handleGameInit _ _ _ = pure ()
 
-getGame :: Client -> Int -> IO (Maybe Game)
+getGame :: Client -> Int -> IO (Maybe StrategyGame)
 getGame Client{..} tableID = Map.lookup tableID <$> readIORef clientGames
 
 handleGameState :: Client -> GameState -> IO ()
 handleGameState c@Client{..} GameState{..} = do
-    mGame <- getGame c gameStateTableID
-    case mGame of
+    mSGame <- getGame c gameStateTableID
+    case mSGame of
         Nothing -> logL clientLogger WARNING ("Received gameState for an unknown game: " ++ show gameStateTableID)
-        Just game -> do
+        Just (StrategyGame game) -> do
             case foldM handleGameEvent game gameStateEvents of
                 Left err -> logL clientLogger ERROR err
                 Right game' -> do
-                    atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableID game' m, ()))
+                    atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableID (StrategyGame game') m, ()))
                     logL
                         clientLogger
                         DEBUG
@@ -202,7 +201,7 @@ handleGameState c@Client{..} GameState{..} = do
                         True -> send c "playerAction" (object ["tableId" .= gameStateTableID, "action" .= decideMove game'])
                         False -> pure ()
 
-removeCardFromHand :: Int -> Int -> Game -> Game
+removeCardFromHand :: forall s. (Bot s) => Int -> Int -> Game s -> Game s
 removeCardFromHand order playerIndex game@Game{..} =
     game{gamePlayers = gamePlayers'}
   where
@@ -212,7 +211,7 @@ removeCardFromHand order playerIndex game@Game{..} =
             playerIndex
             gamePlayers
 
-addCardToDiscard :: Int -> CardIdentity -> Game -> Game
+addCardToDiscard :: forall s. (Bot s) => Int -> CardIdentity -> Game s -> Game s
 addCardToDiscard order CardIdentity{..} game@Game{..} =
     game{gameDiscardPile = gameDiscardPile'}
   where
@@ -221,9 +220,9 @@ addCardToDiscard order CardIdentity{..} game@Game{..} =
             (Just cardIdentitySuitIndex)
             (Just cardIdentityRank)
             order
-            : gameDiscardPile
+            Seq.<| gameDiscardPile
 
-addCardToStacks :: CardIdentity -> Game -> Game
+addCardToStacks :: forall s. (Bot s) => CardIdentity -> Game s -> Game s
 addCardToStacks CardIdentity{..} game@Game{..} =
     game{gamePlayStacks = gamePlayStacks'}
   where
@@ -233,7 +232,7 @@ addCardToStacks CardIdentity{..} game@Game{..} =
             cardIdentitySuitIndex
             gamePlayStacks
 
-handleGameEvent :: Game -> GameEvent -> Either String Game
+handleGameEvent :: forall s. (Bot s) => Game s -> GameEvent -> Either String (Game s)
 handleGameEvent game@Game{..} (Draw DrawEvent{..}) =
     Right
         game
@@ -291,27 +290,6 @@ handleGameEvent game (Turn TurnEvent{..}) =
             , gameCurrentPlayerIndex = turnEventCurrentPlayerIndex
             }
 handleGameEvent _ (UnknownEvent event obj) = Left ("Unimplemented game event: " ++ event ++ " " ++ prettyValue (Object obj))
-
-decideMove :: Game -> Value
-decideMove g@Game{..}
-    | gameClueTokens == 0 =
-        object
-            [ "type" .= ("discard" :: String)
-            , "order" .= cardOrder (Seq.index (playerHand $ ourPlayer g) 0)
-            ]
-    | otherwise =
-        object
-            [ "type" .= ("clue" :: String)
-            , "receiverIndex" .= receiverIndex
-            , "clue"
-                .= object
-                    [ "type" .= ("rank" :: String)
-                    , "rank" .= clueRank
-                    ]
-            ]
-  where
-    receiverIndex = (gameOurPlayerIndex + 1) `mod` Seq.length gamePlayers
-    clueRank = cardRank $ Seq.index (playerHand $ Seq.index gamePlayers receiverIndex) 0
 
 handleGameFinished :: Client -> GameFinished -> IO ()
 handleGameFinished c@Client{..} GameFinished{..} = do
