@@ -1,39 +1,30 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
-module Client (client, module Client.Records) where
+{- | The WebSocket connection: receive loop, message dispatch, and reply
+routing. Lobby, chat, and game handling live in `Client.Lobby`,
+`Client.Chat`, and `Client.Fold`.
+-}
+module Client (client) where
 
+import Client.Chat (handleChat)
+import Client.Lobby
 import Client.Records
-import Records
-import Strategy.RefSieve (RefSieve)
+import Client.State
 
 import Control.Exception (try)
-import Control.Monad (foldM, forever, guard)
+import Control.Monad (forever, guard)
 import Data.Aeson
 import Data.Aeson.Encode.Pretty (encodePretty)
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (parseMaybe)
 import Data.ByteString.Lazy qualified as BL
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.Map.Strict (Map)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe)
-import Data.Sequence qualified as Seq
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 import Network.WebSockets qualified as WS
 import System.Log.Logger
-import Text.Pretty.Simple (pShow)
-
-data Client = Client
-    { clientLogger :: Logger
-    , clientConn :: WS.Connection
-    , clientReqID :: IORef Int
-    , clientUsername :: String
-    , clientTables :: IORef (Map Int Table)
-    , clientPending :: IORef (Map Int (Maybe Value -> IO ()))
-    , clientGames :: IORef (Map Int StrategyGame)
-    }
 
 prettyValue :: Value -> String
 prettyValue = TL.unpack . TLE.decodeUtf8 . encodePretty
@@ -66,13 +57,11 @@ onEvent c@Client{..} "welcome" data' =
         Error err -> logL clientLogger WARNING ("Bad welcome data: " ++ err)
 onEvent c@Client{..} "table" data' =
     case fromJSON data' of
-        Success (d :: Table) -> do
-            leaveIfAlone c d
-            modifyIORef' clientTables (Map.insert (tableID d) d)
+        Success (d :: Table) -> handleTable c d
         Error err -> logL clientLogger WARNING ("Bad table data: " ++ err)
-onEvent Client{..} "tableRemoved" data' =
+onEvent c@Client{..} "tableRemoved" data' =
     case fromJSON data' of
-        Success (d :: TableRemoved) -> modifyIORef' clientTables (Map.delete (tableRemovedID d))
+        Success (d :: TableRemoved) -> handleTableRemoved c d
         Error err -> logL clientLogger WARNING ("Bad tableRemoved data: " ++ err)
 onEvent c@Client{..} "tableJoined" data' =
     case fromJSON data' of
@@ -94,54 +83,6 @@ onEvent c@Client{..} "gameFinished" data' =
 -- onEvent c@Client{..} "error" data'
 onEvent Client{..} ev _ = logL clientLogger DEBUG ("Ignoring unhandled event: " ++ show ev ++ ".")
 
-handleChat :: Client -> Chat -> IO ()
-handleChat
-    c@Client{..}
-    Chat
-        { chatAuthorType = "user"
-        , chatType = "private"
-        , chatText = '/' : command
-        , ..
-        }
-        | chatRecipient == clientUsername = onChatCommand c command chatAuthor
-handleChat _ _ = pure ()
-
-onChatCommand :: Client -> String -> String -> IO ()
-onChatCommand c@Client{..} "join" from = do
-    tableMap <- readIORef clientTables
-    joinTable
-        c
-        from
-        $ listToMaybe
-        $ Map.elems
-        $ Map.filter
-            (\Table{..} -> tablePhase == "pregame" && tableOwner == from)
-            tableMap
-onChatCommand c command from = privateMessage c from ("Unknown command: " ++ command ++ ".")
-
-privateMessage :: Client -> String -> String -> IO ()
-privateMessage c recipient message =
-    send
-        c
-        "chatPm"
-        ( object
-            [ "text" .= message
-            , "recipient" .= recipient
-            ]
-        )
-
-joinTable :: Client -> String -> Maybe Table -> IO ()
-joinTable c recipient Nothing = privateMessage c recipient "You are not the owner of any tables."
-joinTable c recipient (Just Table{..})
-    | length tablePlayerNames >= tableMaxPlayers = privateMessage c recipient "Your table is full."
-    | otherwise = send c "tableJoin" (object ["tableId" .= tableID])
-
-leaveIfAlone :: Client -> Table -> IO ()
-leaveIfAlone c@Client{..} Table{..}
-    | tablePlayerNames == [clientUsername] =
-        send c "tableLeave" (object ["tableId" .= tableID])
-    | otherwise = pure ()
-
 handleReply :: Client -> Value -> Maybe Value -> Maybe Value -> IO ()
 handleReply c@Client{..} rep data' error' =
     case fromJSON rep of
@@ -156,170 +97,6 @@ onReply Client{..} reqID data' _ = do
     case handler of
         Nothing -> logL clientLogger WARNING ("Received reply for unknown request " ++ show reqID)
         Just f -> f data'
-
-handleWelcome :: Client -> Welcome -> IO ()
-handleWelcome Client{..} wel = logL clientLogger WARNING ("Received another welcome payload: " ++ show wel)
-
-handleTableJoined :: Client -> TableJoined -> IO ()
-handleTableJoined c TableJoined{tableJoinedStage = "replay", ..} =
-    send c "tableUnattend" (object ["tableId" .= tableJoinedTableID])
-handleTableJoined c TableJoined{..}
-    | tableJoinedStage == "justStarted" || tableJoinedStage == "playing" =
-        sendWithCallback c "gameInitLoad" (object ["tableId" .= tableJoinedTableID]) (handleGameInit tableJoinedTableID)
-    | otherwise = pure ()
-
-handleGameInit :: Int -> Client -> Maybe Value -> IO ()
-handleGameInit tableID c@Client{..} (Just data') =
-    case fromJSON data' of
-        Success (d :: GameInit) -> do
-            let game = (initGame tableID d :: Game RefSieve)
-            atomicModifyIORef' clientGames (\m -> (Map.insert tableID (StrategyGame game) m, ()))
-            logL clientLogger INFO ("Received game: " ++ show game)
-            send c "gameStateLoad" (object ["tableId" .= tableID])
-        Error err -> logL clientLogger WARNING ("Bad gameInit data: " ++ err)
-handleGameInit _ _ _ = pure ()
-
-getGame :: Client -> Int -> IO (Maybe StrategyGame)
-getGame Client{..} tableID = Map.lookup tableID <$> readIORef clientGames
-
-handleGameState :: Client -> GameState -> IO ()
-handleGameState c@Client{..} GameState{..} = do
-    mSGame <- getGame c gameStateTableID
-    case mSGame of
-        Nothing -> logL clientLogger WARNING ("Received gameState for an unknown game: " ++ show gameStateTableID)
-        Just (StrategyGame game) -> do
-            case foldM handleGameEvent game gameStateEvents of
-                Left err -> logL clientLogger ERROR err
-                Right game' -> do
-                    atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableID (StrategyGame game') m, ()))
-                    logL
-                        clientLogger
-                        DEBUG
-                        ("Game state at table " ++ show gameStateTableID ++ ": " ++ TL.unpack (pShow game'))
-                    send c "gameLoaded" (object ["tableId" .= gameStateTableID])
-                    case gameCurrentPlayerIndex game' == gameOurPlayerIndex game' of
-                        True -> send c "playerAction" (object ["tableId" .= gameStateTableID, "action" .= decideMove game'])
-                        False -> pure ()
-
-removeCardFromHand :: forall s. (Bot s) => Int -> Int -> Game s -> Game s
-removeCardFromHand order playerIndex game@Game{..} =
-    game{gamePlayers = gamePlayers'}
-  where
-    gamePlayers' =
-        Seq.adjust'
-            (\p -> p{playerHand = Seq.filter (\c -> cardOrder c /= order) (playerHand p)})
-            playerIndex
-            gamePlayers
-
-addCardToDiscard :: forall s. (Bot s) => Int -> CardIdentity -> Game s -> Game s
-addCardToDiscard order CardIdentity{..} game@Game{..} =
-    game{gameDiscardPile = gameDiscardPile'}
-  where
-    gameDiscardPile' =
-        initCard
-            (Just cardIdentitySuitIndex)
-            (Just cardIdentityRank)
-            order
-            Seq.<| gameDiscardPile
-
-addCardToStacks :: forall s. (Bot s) => CardIdentity -> Game s -> Game s
-addCardToStacks CardIdentity{..} game@Game{..} =
-    game{gamePlayStacks = gamePlayStacks'}
-  where
-    gamePlayStacks' =
-        Seq.adjust'
-            (const cardIdentityRank)
-            cardIdentitySuitIndex
-            gamePlayStacks
-
-handleGameEvent :: forall s. (Bot s) => Game s -> GameEvent -> Either String (Game s)
-handleGameEvent game@Game{..} (Draw DrawEvent{..}) =
-    Right
-        game
-            { gameDeckRemaining = gameDeckRemaining - 1
-            , gamePlayers = gamePlayers'
-            }
-  where
-    (suitIndex, rank) = case drawEventIdentity of
-        Nothing -> (Nothing, Nothing)
-        Just CardIdentity{..} -> (Just cardIdentitySuitIndex, Just cardIdentityRank)
-    card = initCard suitIndex rank drawEventOrder
-    gamePlayers' = Seq.adjust' (\p -> p{playerHand = card Seq.<| playerHand p}) drawEventPlayerIndex gamePlayers
-handleGameEvent game@Game{..} (Clue ClueEvent{..}) =
-    Right
-        game
-            { gameClueTokens = gameClueTokens - 1
-            , gamePlayers = gamePlayers'
-            }
-  where
-    touched = (`elem` clueEventOrders) . cardOrder
-    updateCard card@Card{..} = case clueEventClue of
-        RankClue rank
-            | touched card -> card{cardRank = Just rank, cardPossibleRanks = [rank]}
-            | otherwise -> card{cardPossibleRanks = filter (/= rank) cardPossibleRanks}
-        ColorClue color
-            | touched card -> card{cardSuitIndex = Just color, cardPossibleSuits = [color]}
-            | otherwise -> card{cardPossibleSuits = filter (/= color) cardPossibleSuits}
-    gamePlayers' =
-        Seq.adjust'
-            (\p -> p{playerHand = fmap updateCard (playerHand p)})
-            clueEventReceiverIndex
-            gamePlayers
-handleGameEvent game@Game{..} (Discard DiscardEvent{..}) =
-    Right $ addCardToDiscard' $ removeCardFromHand' game{gameClueTokens = gameClueTokens + 1}
-  where
-    removeCardFromHand' = removeCardFromHand discardEventOrder discardEventPlayerIndex
-    addCardToDiscard' = addCardToDiscard discardEventOrder discardEventIdentity
-handleGameEvent game@Game{..} (Play PlayEvent{..}) =
-    Right $ addCardToStacks' $ removeCardFromHand' game{gameClueTokens = gameClueTokens'}
-  where
-    gameClueTokens' = case cardIdentityRank playEventIdentity of
-        5 -> gameClueTokens + 1
-        _ -> gameClueTokens
-    removeCardFromHand' = removeCardFromHand playEventOrder playEventPlayerIndex
-    addCardToStacks' = addCardToStacks playEventIdentity
-handleGameEvent game@Game{..} (Misplay MisplayEvent{..}) =
-    Right $ addCardToDiscard' $ removeCardFromHand' game{gameStrikes = gameStrikes + 1}
-  where
-    removeCardFromHand' = removeCardFromHand misplayEventOrder misplayEventPlayerIndex
-    addCardToDiscard' = addCardToDiscard misplayEventOrder misplayEventIdentity
-handleGameEvent game (Turn TurnEvent{..}) =
-    Right
-        game
-            { gameTurn = turnEventTurn
-            , gameCurrentPlayerIndex = turnEventCurrentPlayerIndex
-            }
-handleGameEvent _ (UnknownEvent event obj) = Left ("Unimplemented game event: " ++ event ++ " " ++ prettyValue (Object obj))
-
-handleGameFinished :: Client -> GameFinished -> IO ()
-handleGameFinished c@Client{..} GameFinished{..} = do
-    send c "tableUnattend" (object ["tableId" .= gameFinishedTableID])
-    atomicModifyIORef' clientGames (\m -> (Map.delete gameFinishedTableID m, ()))
-
-send :: Client -> String -> Value -> IO ()
-send Client{..} request data' = do
-    n <- atomicModifyIORef' clientReqID (\i -> (i + 1, i))
-    WS.sendTextData clientConn $
-        encode
-            ( object
-                [ "id" .= n
-                , "request" .= request
-                , "data" .= data'
-                ]
-            )
-
-sendWithCallback :: Client -> String -> Value -> (Client -> Maybe Value -> IO ()) -> IO ()
-sendWithCallback c@Client{..} request data' callback = do
-    n <- atomicModifyIORef' clientReqID (\i -> (i + 1, i))
-    atomicModifyIORef' clientPending (\m -> (Map.insert n (callback c) m, ()))
-    WS.sendTextData clientConn $
-        encode
-            ( object
-                [ "id" .= n
-                , "request" .= request
-                , "data" .= data'
-                ]
-            )
 
 parseWelcome :: Value -> Maybe Welcome
 parseWelcome = parseMaybe $ withObject "message" $ \o -> do

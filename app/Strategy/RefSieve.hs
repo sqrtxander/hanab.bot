@@ -4,10 +4,9 @@
 
 module Strategy.RefSieve (RefSieve) where
 
-import Client.Records
-import Data.Aeson
 import Data.Sequence qualified as Seq
-import Records
+import Game (Clue (..), ClueEvent (..), Move (..))
+import Strategy
 
 data RefSieveCard = RefSieveCard
     { refSieveCardClued :: Bool
@@ -29,26 +28,17 @@ refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
 refSieveInterpretClue game ClueEvent{clueEventClue = ColorClue color, ..} = game
 refSieveInterpretClue game ClueEvent{clueEventClue = RankClue rank, ..} = game
 
-refSieveDecideMove :: Game RefSieve -> Value
+refSieveDecideMove :: Game RefSieve -> Move
 refSieveDecideMove g@Game{..}
     | gameClueTokens == 0 =
-        object
-            [ "type" .= ("discard" :: String)
-            , "order" .= cardOrder (Seq.index (playerHand $ ourPlayer g) 0)
-            ]
-    | otherwise =
-        object
-            [ "type" .= ("clue" :: String)
-            , "receiverIndex" .= receiverIndex
-            , "clue"
-                .= object
-                    [ "type" .= ("rank" :: String)
-                    , "rank" .= clueRank
-                    ]
-            ]
+        MDiscard
+            { moveOrder = cardOrder (Seq.index (playerHand $ ourPlayer g) 0)
+            }
+    | otherwise = case cardRank (Seq.index (playerHand $ Seq.index gamePlayers receiverIndex) 0) of
+        Nothing -> MDiscard{moveOrder = cardOrder (Seq.index (playerHand $ ourPlayer g) 0)}
+        Just clueRank -> MClue{moveReceiverIndex = receiverIndex, moveClue = RankClue clueRank}
   where
     receiverIndex = (gameOurPlayerIndex + 1) `mod` Seq.length gamePlayers
-    clueRank = cardRank $ Seq.index (playerHand $ Seq.index gamePlayers receiverIndex) 0
 
 -- interpretDiscard :: Game -> DiscardEvent -> Game
 
