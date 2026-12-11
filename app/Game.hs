@@ -6,6 +6,7 @@ module Game (
     CardIdentity (..),
     Clue (..),
     Move (..),
+    CardNote (..),
     GameEvent (..),
     DrawEvent (..),
     DiscardEvent (..),
@@ -89,6 +90,15 @@ instance ToJSON Move where
             [ "type" .= ("play" :: String)
             , "order" .= moveOrder
             ]
+
+-- | Note text for a card.
+data CardNote = CardNote
+    { cardNoteOrder :: Int
+    , cardNoteTurn :: Int
+    , cardNoteFullText :: String
+    , cardNoteNewText :: String
+    }
+    deriving (Show, Eq)
 
 data GameEvent
     = Draw DrawEvent

@@ -79,7 +79,7 @@ refSieveClearPlayableIfKnownTrash game card
 refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
 -- Color clues are (usually) referential play clues
 -- The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
---     In the common case where slot #1 is chop, this means that the Focus is the leftmost newly clued card not on slot #1 if there is one, otherwise it's slot #1.
+--     In the common case where slot #1 is chop, this means that the Focus is the leftmost newly touched card not on slot #1 if there is one, otherwise it's slot #1.
 -- The Target of a Referential Play Clue is the previously unclued card to the left of the Focus, wrapping around if necessary.
 --     As a consequence, when chop is on slot #1, the only way to give a Wraparound is to give a color clue that newly touches only slot #1. If the clue touches any other previously unclued card, it will be focused on that card instead, so it will not be a Wraparound.
 --

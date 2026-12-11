@@ -5,23 +5,36 @@
 client calls this after parsing a @gameState@ frame.
 -}
 module Client.Fold (
-    foldGameEvents,
+    applyGameEvent,
 ) where
 
+import Data.Map.Strict qualified as Map
+import Data.Sequence qualified as Seq
 import Game
 import Strategy
 
-import Data.Sequence qualified as Seq
-
-{- | Fold a batch of events over a game. Returns the new game plus one
-warning string per event that was recognised but not implemented.
+{- | Merge gameNewNotes into gameNotes and clear the delta buffer.
+Run before each event so interpret always starts with an empty gameNewNotes
+and a complete gameNotes.
 -}
-foldGameEvents :: forall s. (Bot s) => Game s -> [GameEvent] -> (Game s, [String])
-foldGameEvents game = foldl step (game, [])
+commitNewNotes :: Game s -> Game s
+commitNewNotes game@Game{..} =
+    game
+        { gameNotes = Map.union (Map.map commitNewText gameNewNotes) gameNotes
+        , gameNewNotes = Map.empty
+        }
   where
-    step (game0, warnings) event =
-        let (game', eventWarnings) = handleGameEvent game0 event
-         in (game', warnings ++ eventWarnings)
+    commitNewText note@CardNote{..} =
+        note
+            { cardNoteFullText = cardNoteFullText ++ "|" ++ cardNoteNewText
+            , cardNoteNewText = ""
+            }
+
+{- | Commit pending notes, then apply one event (rules update + interpret).
+After this, gameNewNotes holds only notes from that interpret.
+-}
+applyGameEvent :: forall s. (Bot s) => Game s -> GameEvent -> (Game s, [String])
+applyGameEvent game = handleGameEvent (commitNewNotes game)
 
 handleGameEvent :: forall s. (Bot s) => Game s -> GameEvent -> (Game s, [String])
 handleGameEvent game@Game{..} (Draw ev@DrawEvent{..}) =

@@ -19,9 +19,12 @@ module Strategy (
     initCard,
 ) where
 
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
 import Game (
+    CardNote,
     ClueEvent,
     DiscardEvent,
     DrawEvent,
@@ -63,6 +66,8 @@ data Game s = Game
     , gameTurn :: Int
     , gameCurrentPlayerIndex :: Int
     , gameTableID :: Int
+    , gameNotes :: Map Int CardNote
+    , gameNewNotes :: Map Int CardNote
     , gameStrategy :: GameInfo s
     }
 
@@ -98,6 +103,8 @@ initGame tableID playerNames ourPlayerIndex =
         , gameTurn = 1
         , gameCurrentPlayerIndex = 0
         , gameTableID = tableID
+        , gameNotes = Map.empty
+        , gameNewNotes = Map.empty
         , gameStrategy = initGameInfo @s
         }
 

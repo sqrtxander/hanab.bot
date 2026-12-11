@@ -13,13 +13,15 @@ module Client.Lobby (
     leaveIfAlone,
 ) where
 
-import Client.Fold (foldGameEvents)
+import Client.Fold (applyGameEvent)
 import Client.Records
 import Client.State
+import Game (CardNote (..))
 import Strategy
 import Strategy.RefSieve (RefSieve)
 
 import Data.Aeson
+import Data.Foldable (foldlM)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef)
 import Data.Map.Strict qualified as Map
 import Data.Text.Lazy qualified as TL
@@ -65,13 +67,33 @@ handleGameInit _ _ _ = pure ()
 getGame :: Client -> Int -> IO (Maybe StrategyGame)
 getGame Client{..} tableID = Map.lookup tableID <$> readIORef clientGames
 
+sendCardNote :: Client -> Int -> (Int, CardNote) -> IO ()
+sendCardNote c tableId (order, note) =
+    send
+        c
+        "note"
+        ( object
+            [ "tableId" .= tableId
+            , "order" .= order
+            , "text" .= cardNoteFullText note
+            ]
+        )
+
 handleGameState :: Client -> GameState -> IO ()
 handleGameState c@Client{..} GameState{..} = do
     mSGame <- getGame c gameStateTableId
     case mSGame of
         Nothing -> logL clientLogger WARNING ("Received gameState for an unknown game: " ++ show gameStateTableId)
         Just (StrategyGame game) -> do
-            let (game', warnings) = foldGameEvents game gameStateEvents
+            (game', warnings) <-
+                foldlM
+                    ( \(g, ws) event -> do
+                        let (g', w) = applyGameEvent g event
+                        mapM_ (sendCardNote c gameStateTableId) (Map.toList (gameNewNotes g'))
+                        pure (g', ws ++ w)
+                    )
+                    (game, [])
+                    gameStateEvents
             mapM_ (logL clientLogger WARNING) warnings
             atomicModifyIORef' clientGames (\m -> (Map.insert gameStateTableId (StrategyGame game') m, ()))
             logL
