@@ -1,6 +1,7 @@
 module Strategy.TestRefSieve (tests) where
 
 import Client.Fold (applyGameEvent)
+import Data.Foldable (Foldable (toList))
 import Data.Sequence qualified as Seq
 import Game (
     CardIdentity (..),
@@ -16,7 +17,11 @@ import Strategy (
     Player (..),
     initGame,
  )
-import Strategy.RefSieve (RefSieve, RefSievePlayer (..))
+import Strategy.RefSieve (
+    RefSieve,
+    RefSieveCard (..),
+    RefSievePlayer (..),
+ )
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -35,12 +40,12 @@ threePlayerGame = foldl' (\acc -> fst . applyGameEvent acc) initialGame initialD
             , DrawEvent Nothing 2 0
             , DrawEvent Nothing 3 0
             , DrawEvent Nothing 4 0
-            , -- Bo1
+            , -- Bob
               DrawEvent (Just $ CardIdentity 1 0) 5 1
-            , DrawEvent (Just $ CardIdentity 2 2) 6 1
-            , DrawEvent (Just $ CardIdentity 1 3) 7 1
+            , DrawEvent (Just $ CardIdentity 1 2) 6 1
+            , DrawEvent (Just $ CardIdentity 3 3) 7 1
             , DrawEvent (Just $ CardIdentity 3 0) 8 1
-            , DrawEvent (Just $ CardIdentity 3 4) 9 1
+            , DrawEvent (Just $ CardIdentity 2 4) 9 1
             , -- Carol
               DrawEvent (Just $ CardIdentity 2 0) 10 2
             , DrawEvent (Just $ CardIdentity 4 1) 11 2
@@ -54,16 +59,142 @@ isCardIdentity identity card =
     Just (cardIdentitySuitIndex identity) == cardSuitIndex card
         && Just (cardIdentityRank identity) == cardRank card
 
+-- | game playerIndex
 getPlayer :: forall s. (Bot s) => Game s -> Int -> Player s
 getPlayer game = Seq.index (gamePlayers game)
 
-getPlayerCard :: forall s. (Bot s) => Int -> Int -> Game s -> Card s
-getPlayerCard playerIndex cardIndex game =
+-- | game playerIndex cardIndex
+getPlayerCard :: forall s. (Bot s) => Game s -> Int -> Int -> Card s
+getPlayerCard game playerIndex cardIndex =
     let player = getPlayer game playerIndex
      in Seq.index (playerHand player) cardIndex
 
+getPlayerChopIndex :: Game RefSieve -> Int -> Maybe Int
+getPlayerChopIndex game = refSievePlayerChopIndex . playerStrategy . getPlayer game
+
+-- | game playerIndex
+getPlayableCardIndexes :: Game RefSieve -> Int -> [Int]
+getPlayableCardIndexes game playerIndex =
+    let hand = playerHand $ getPlayer game playerIndex
+        playable =
+            Seq.filter
+                (refSieveCardPlayable . cardStrategy . snd)
+                (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
+     in toList $ fmap fst playable
+
 applyEvents :: forall s. (Bot s) => Game s -> [GameEvent] -> Game s
 applyEvents = foldl' (\acc -> fst . applyGameEvent acc)
+
+setCardsClued :: Game RefSieve -> Int -> [Int] -> Game RefSieve
+setCardsClued game playerIndex orders =
+    let player = getPlayer game playerIndex
+        updateCard card
+            | cardOrder card `elem` orders =
+                card{cardStrategy = (cardStrategy card){refSieveCardClued = True}}
+            | otherwise = card
+        newHand = fmap updateCard (playerHand player)
+        newPlayers = Seq.update playerIndex player{playerHand = newHand} (gamePlayers game)
+     in game{gamePlayers = newPlayers}
+
+rankClueTests :: TestTree
+rankClueTests =
+    testGroup
+        "Strategy.RefSieve.RankClue"
+        [ testCase "Giving a lock clue sets player's chopIndex to Nothing" $
+            getPlayerChopIndex
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (RankClue 2) [10] 0 2]
+                )
+                2
+                @?= Nothing
+        , testCase "A rank clue that touches no new cards doesn't move chop" $
+            getPlayerChopIndex
+                ( applyEvents
+                    (setCardsClued threePlayerGame 2 [11, 12])
+                    [Clue $ ClueEvent (RankClue 1) [12] 0 2]
+                )
+                2
+                @?= Just 0
+        , testCase "A rank clue that touches adjacent cards moves chop to next unclued card" $
+            getPlayerChopIndex
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (RankClue 3) [7, 8] 0 1]
+                )
+                1
+                @?= Just 3
+        , testCase "A rank clue that touches non-adjacent cards moves chop to first unclued card right of a clued card" $
+            getPlayerChopIndex
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (RankClue 4) [11, 13] 0 2]
+                )
+                2
+                @?= Just 2
+        , testCase "A rank clue that touches only one new card still moves chop" $
+            getPlayerChopIndex
+                ( applyEvents
+                    (setCardsClued threePlayerGame 2 [11, 12])
+                    [Clue $ ClueEvent (RankClue 4) [11, 13] 0 2]
+                )
+                2
+                @?= Just 4
+        , testCase "A rank clue that touches playable numbers doesn't move chop" $
+            getPlayerChopIndex
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (RankClue 1) [5, 6] 0 1]
+                )
+                1
+                @?= Just 0
+        , testCase "A rank clue locks a hand when cluing the last unclued card" $
+            getPlayerChopIndex
+                ( applyEvents
+                    (setCardsClued threePlayerGame 1 [5, 6])
+                    [Clue $ ClueEvent (RankClue 3) [7, 8] 0 1]
+                )
+                1
+                @?= Nothing
+        ]
+
+colorClueTests :: TestTree
+colorClueTests =
+    testGroup
+        "Strategy.RefSieve.ColorClue"
+        [ testCase "A color clue that touches the chop moves the chop to the next unclued card" $
+            getPlayerChopIndex
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (ColorClue 2) [13, 14] 0 2]
+                )
+                2
+                @?= Just 2
+        , testCase "A color clue that touches slot 1 wrpas around to target slot n" $
+            getPlayableCardIndexes
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (ColorClue 4) [9] 0 1]
+                )
+                1
+                @?= [4]
+        , testCase "A color clue that touches slots 1 and 2 targets slot 1" $
+            getPlayableCardIndexes
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (ColorClue 2) [13, 14] 0 2]
+                )
+                2
+                @?= [0]
+        , testCase "A color clue that touches non-adjacent slots targets left most" $
+            getPlayableCardIndexes
+                ( applyEvents
+                    threePlayerGame
+                    [Clue $ ClueEvent (ColorClue 0) [5, 8] 0 1]
+                )
+                1
+                @?= [0]
+        ]
 
 tests :: TestTree
 tests =
@@ -71,41 +202,8 @@ tests =
         "Strategy.RefSieve"
         [ testCase "Right-most card is first drawn"
             $ assertBool
-                "Expected Bob's right most card to be his first drawn"
-            $ isCardIdentity (CardIdentity 1 0) (getPlayerCard 1 4 threePlayerGame)
-        , testCase "Giving a lock clue sets player's chopIndex to Nothing" $
-            refSievePlayerChopIndex
-                ( playerStrategy $
-                    getPlayer
-                        ( applyEvents
-                            threePlayerGame
-                            [Clue $ ClueEvent (RankClue 2) [10] 0 2]
-                        )
-                        2
-                )
-                @?= Nothing
-        , testCase "A rank clue that touches no new cards doesn't move chop" $
-            refSievePlayerChopIndex
-                ( playerStrategy $
-                    getPlayer
-                        ( applyEvents
-                            threePlayerGame
-                            [ Clue $ ClueEvent (ColorClue 1) [11, 12] 0 2
-                            , Clue $ ClueEvent (RankClue 1) [12] 1 2
-                            ]
-                        )
-                        2
-                )
-                @?= Just 0
-        , testCase "A color clue that touches the chop moves the chop to the next unclued card" $
-            refSievePlayerChopIndex
-                ( playerStrategy $
-                    getPlayer
-                        ( applyEvents
-                            threePlayerGame
-                            [Clue $ ClueEvent (ColorClue 2) [13, 14] 0 2]
-                        )
-                        2
-                )
-                @?= Just 2
+                "Expected right most card to be first drawn card"
+            $ isCardIdentity (CardIdentity 1 0) (getPlayerCard threePlayerGame 1 4)
+        , rankClueTests
+        , colorClueTests
         ]
