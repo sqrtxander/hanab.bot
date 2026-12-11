@@ -16,6 +16,7 @@ module Game (
     TurnEvent (..),
     lowerFirst,
     genericFromJSON,
+    formatNote,
 ) where
 
 import Data.Aeson
@@ -91,14 +92,15 @@ instance ToJSON Move where
             , "order" .= moveOrder
             ]
 
--- | Note text for a card.
+-- | Note text for a card (map key is card order).
 data CardNote = CardNote
-    { cardNoteOrder :: Int
-    , cardNoteTurn :: Int
-    , cardNoteFullText :: String
-    , cardNoteNewText :: String
+    { cardNoteTurn :: Int
+    , cardNoteText :: String
     }
     deriving (Show, Eq)
+
+formatNote :: CardNote -> String
+formatNote CardNote{..} = "T" ++ show (cardNoteTurn + 1) ++ ": " ++ cardNoteText
 
 data GameEvent
     = Draw DrawEvent

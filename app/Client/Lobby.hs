@@ -16,7 +16,7 @@ module Client.Lobby (
 import Client.Fold (applyGameEvent)
 import Client.Records
 import Client.State
-import Game (CardNote (..))
+import Game (CardNote (..), formatNote)
 import Strategy
 import Strategy.RefSieve (RefSieve)
 
@@ -67,15 +67,18 @@ handleGameInit _ _ _ = pure ()
 getGame :: Client -> Int -> IO (Maybe StrategyGame)
 getGame Client{..} tableID = Map.lookup tableID <$> readIORef clientGames
 
-sendCardNote :: Client -> Int -> (Int, CardNote) -> IO ()
-sendCardNote c tableId (order, note) =
+sendCardNote :: Client -> Int -> Map.Map Int CardNote -> (Int, CardNote) -> IO ()
+sendCardNote c tableId existingNotes (order, note) =
     send
         c
         "note"
         ( object
             [ "tableId" .= tableId
             , "order" .= order
-            , "text" .= cardNoteFullText note
+            , "text"
+                .= case Map.lookup order existingNotes of
+                    Nothing -> formatNote note
+                    Just (CardNote _ oldText) -> oldText ++ "|" ++ formatNote note
             ]
         )
 
@@ -89,7 +92,9 @@ handleGameState c@Client{..} GameState{..} = do
                 foldlM
                     ( \(g, ws) event -> do
                         let (g', w) = applyGameEvent g event
-                        mapM_ (sendCardNote c gameStateTableId) (Map.toList (gameNewNotes g'))
+                        mapM_
+                            (sendCardNote c gameStateTableId (gameNotes g'))
+                            (Map.toList (gameNewNotes g'))
                         pure (g', ws ++ w)
                     )
                     (game, [])

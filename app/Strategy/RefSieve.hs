@@ -5,9 +5,11 @@
 module Strategy.RefSieve (RefSieve) where
 
 import Data.Foldable (toList)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Sequence qualified as Seq
 import Game (
+    CardNote (..),
     Clue (..),
     ClueEvent (..),
     DiscardEvent (..),
@@ -23,6 +25,8 @@ data RefSieveCard = RefSieveCard
     { refSieveCardClued :: Bool
     , refSieveCardPTD :: Bool
     , refSieveCardPlayable :: Bool
+    , refSieveCardLastPossibleSuits :: [Int]
+    , refSieveCardLastPossibleRanks :: [Int]
     }
     deriving (Show)
 
@@ -76,6 +80,28 @@ refSieveClearPlayableIfKnownTrash game card
         card{cardStrategy = (cardStrategy card){refSieveCardPlayable = False}}
     | otherwise = card
 
+-- | Snapshot current possibles onto CardInfo for the next event's before/after compare.
+refSieveSyncLastPossibles :: Card RefSieve -> Card RefSieve
+refSieveSyncLastPossibles card@Card{..} =
+    card
+        { cardStrategy =
+            cardStrategy
+                { refSieveCardLastPossibleSuits = cardPossibleSuits
+                , refSieveCardLastPossibleRanks = cardPossibleRanks
+                }
+        }
+
+refSieveNewlyKnownTrash :: Game RefSieve -> Card RefSieve -> Bool
+refSieveNewlyKnownTrash game card =
+    let RefSieveCard{..} = cardStrategy card
+        before =
+            card
+                { cardPossibleSuits = refSieveCardLastPossibleSuits
+                , cardPossibleRanks = refSieveCardLastPossibleRanks
+                }
+     in refSieveIsKnownTrash game card
+            && not (refSieveIsKnownTrash game before)
+
 refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
 -- Color clues are (usually) referential play clues
 -- The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
@@ -104,6 +130,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
                 )
                 clueEventReceiverIndex
                 gamePlayers
+        , gameNewNotes = gameNewNotes'
         }
   where
     receiverHand = playerHand (Seq.index gamePlayers clueEventReceiverIndex)
@@ -151,8 +178,28 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
                             , refSieveCardPlayable = refSieveCardPlayable || referred
                             }
                     }
-         in refSieveClearPlayableIfKnownTrash game updated
+         in refSieveSyncLastPossibles $ refSieveClearPlayableIfKnownTrash game updated
     updatedHand = Seq.mapWithIndex updateCard receiverHand
+    targetOrder = cardOrder . Seq.index receiverHand <$> targetIndex
+    playNotes =
+        Map.fromList $
+            [ (order, CardNote gameTurn "play")
+            | Just order <- [targetOrder]
+            ]
+                ++ [ (cardOrder c, CardNote gameTurn "play")
+                   | c <- toList updatedHand
+                   , cardOrder c `elem` clueEventOrders
+                   , not (isUnclued c)
+                   , refSieveIsKnownPlayable game c
+                   , Just (cardOrder c) /= targetOrder
+                   ]
+    ktNotes =
+        Map.fromList
+            [ (cardOrder c, CardNote gameTurn "[kt]")
+            | c <- toList updatedHand
+            , refSieveNewlyKnownTrash game c
+            ]
+    gameNewNotes' = Map.union ktNotes playNotes
 
 -- Rank clues are (usually) referential discard clues
 -- The Focus of a Referential Discard Clue is a bit more complicated—although the Focus is usually leftmost, a Referential Discard Clue never means to discard one of the cards it touches.
@@ -230,15 +277,18 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..}
         | otherwise = targetIndex
     updateCard card@Card{..}
         | cardOrder `elem` clueEventOrders =
-            refSieveClearPlayableIfKnownTrash game $
-                card
-                    { cardStrategy =
-                        cardStrategy
-                            { refSieveCardClued = True
-                            , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
-                            }
-                    }
-        | otherwise = refSieveClearPlayableIfKnownTrash game card
+            refSieveSyncLastPossibles $
+                refSieveClearPlayableIfKnownTrash game $
+                    card
+                        { cardStrategy =
+                            cardStrategy
+                                { refSieveCardClued = True
+                                , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
+                                }
+                        }
+        | otherwise =
+            refSieveSyncLastPossibles $
+                refSieveClearPlayableIfKnownTrash game card
     updatedHand = fmap updateCard receiverHand
 
 refSieveInterpretDiscard :: Game RefSieve -> DiscardEvent -> Game RefSieve
@@ -254,7 +304,10 @@ refSieveInterpretPlay game@Game{..} _ =
         }
   where
     updatePlayer p@Player{..} =
-        let newHand = fmap (refSieveClearPlayableIfKnownTrash game) playerHand
+        let newHand =
+                fmap
+                    (refSieveSyncLastPossibles . refSieveClearPlayableIfKnownTrash game)
+                    playerHand
          in p
                 { playerHand = newHand
                 , playerStrategy =
@@ -710,6 +763,8 @@ instance Strategy RefSieve where
             { refSieveCardClued = False
             , refSieveCardPTD = False
             , refSieveCardPlayable = False
+            , refSieveCardLastPossibleSuits = [0, 1, 2, 3, 4]
+            , refSieveCardLastPossibleRanks = [1, 2, 3, 4, 5]
             }
     initPlayerInfo =
         RefSievePlayer

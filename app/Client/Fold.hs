@@ -20,15 +20,15 @@ and a complete gameNotes.
 commitNewNotes :: Game s -> Game s
 commitNewNotes game@Game{..} =
     game
-        { gameNotes = Map.union (Map.map commitNewText gameNewNotes) gameNotes
+        { gameNotes =
+            Map.unionWith
+                ( \(CardNote turn newText) (CardNote _ oldText) ->
+                    CardNote turn $ oldText ++ "|" ++ formatNote (CardNote turn newText)
+                )
+                gameNewNotes
+                gameNotes
         , gameNewNotes = Map.empty
         }
-  where
-    commitNewText note@CardNote{..} =
-        note
-            { cardNoteFullText = cardNoteFullText ++ "|" ++ cardNoteNewText
-            , cardNoteNewText = ""
-            }
 
 {- | Commit pending notes, then apply one event (rules update + interpret).
 After this, gameNewNotes holds only notes from that interpret.
