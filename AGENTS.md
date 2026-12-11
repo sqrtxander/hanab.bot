@@ -19,14 +19,14 @@ Humans write conventions. Agents write structure: protocol, lobby, rules-level s
 - Logger name stays `hanab-bot`. Level comes from `LOG_LEVEL`. Do not add a second logging library.
 - Cabal `build-depends` is the dependency list. Add a package only when the task needs it. `shell.nix` is a thin shell: GHC, `cabal-install`, `fourmolu`, `prek`.
 - Format Haskell with stock fourmolu. No `fourmolu.yaml`. The pre-commit hook is `prek`. After a Haskell edit, `prek run fourmolu` on the touched files.
-- Check with `cabal build`. If you did not run it, say so. There is no test suite. Do not add one unless the user asks.
+- Check with `cabal build`. If you did not run it, say so. Run `cabal test` when touching the test harness or pure logic under test. Do not grow the suite into a convention/backlog dump unless the user asks.
 - No drive-by edits. Do not add a README, an event type, a dependency, or a refactor the task did not ask for.
 - Known gaps below are not a backlog. Do not start them.
 - If this file and the code disagree, stop and ask. Do not silently change either one.
 
 ## Map
 
-- `app/Main.hs` loads `.env`, picks localhost or prod from `USE_LOCALHOST`, logs in with a cookie, opens `/ws?client=bot`.
+- `exe/Main.hs` loads `.env`, picks localhost or prod from `USE_LOCALHOST`, logs in with a cookie, opens `/ws?client=bot`. Library modules live under `app/`; `cabal test` runs `test/`.
 - `app/Game.hs` is the class-independent domain: `CardIdentity`, `Clue`, `Move`, `GameEvent` and its payload types, plus their wire `ToJSON`/`FromJSON`. It imports no local modules.
 - `app/Strategy.hs` is `class Strategy`, `StrategyGame`, and the `Game`/`Player`/`Card` records with `initGame`, `initPlayer`, `initCard`, `ourPlayer`. It imports only `Game`.
 - `app/Client.hs` owns the connection, the receive loop, message dispatch, and reply routing.
@@ -45,4 +45,4 @@ Humans write conventions. Agents write structure: protocol, lobby, rules-level s
 - `RefSieve` does not implement a convention yet.
 - Nothing selects among strategies, because there is only one.
 - No pre-commit hook is set up yet (`prek` and its config are not installed).
-- No tests.
+- Test harness exists (`cabal test`); almost no behavioral coverage yet.

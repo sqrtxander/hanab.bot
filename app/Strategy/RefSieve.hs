@@ -2,7 +2,11 @@
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
 
-module Strategy.RefSieve (RefSieve) where
+module Strategy.RefSieve (
+    RefSieve,
+    RefSievePlayer (..),
+    RefSieveCard (..),
+) where
 
 import Data.Foldable (toList)
 import Data.Map.Strict qualified as Map

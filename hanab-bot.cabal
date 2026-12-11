@@ -20,10 +20,9 @@ extra-doc-files: CHANGELOG.md
 common warnings
     ghc-options: -Wall
 
-executable hanab-bot
+library
     import:           warnings
-    main-is:          Main.hs
-    other-modules:
+    exposed-modules:
         Client
         Client.Chat
         Client.Fold
@@ -34,7 +33,6 @@ executable hanab-bot
         Strategy
         Strategy.RefSieve
 
-    -- other-extensions:
     build-depends:
         , aeson
         , aeson-pretty
@@ -52,4 +50,39 @@ executable hanab-bot
         , wuss                  ^>=2.0.2.0
 
     hs-source-dirs:   app
+    default-language: GHC2024
+
+executable hanab-bot
+    import:           warnings
+    main-is:          Main.hs
+    build-depends:
+        , aeson
+        , base                  ^>=4.21.0.0
+        , bytestring
+        , hanab-bot
+        , hslogger
+        , http-client
+        , http-conduit
+        , load-env
+        , optparse-applicative
+        , text
+        , websockets
+        , wuss                  ^>=2.0.2.0
+
+    hs-source-dirs:   exe
+    default-language: GHC2024
+
+test-suite hanab-bot-test
+    import:           warnings
+    type:             exitcode-stdio-1.0
+    main-is:          Main.hs
+    other-modules:    Strategy.TestRefSieve
+    build-depends:
+        , base         ^>=4.21.0.0
+        , containers
+        , hanab-bot
+        , tasty
+        , tasty-hunit
+
+    hs-source-dirs:   test
     default-language: GHC2024
