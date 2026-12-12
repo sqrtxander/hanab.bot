@@ -9,6 +9,7 @@ import Game (
     CardNote (..),
     Clue (..),
     ClueEvent (..),
+    DiscardEvent (..),
     DrawEvent (..),
     GameEvent (..),
  )
@@ -223,7 +224,47 @@ noteTests =
                     )
                 )
                 @?= Map.fromList [(5, "[kt]"), (8, "[kt]")]
+        , testCase "discarding the last copies of a lower rank notes stranded higher cards as [kt]" $
+            Map.filter
+                (== "[kt]")
+                ( Map.map
+                    cardNoteText
+                    ( gameNewNotes
+                        ( applyEvents
+                            knownRedFour
+                            [Discard $ DiscardEvent (CardIdentity 3 0) 11 2]
+                        )
+                    )
+                )
+                @?= Map.fromList [(5, "[kt]")]
         ]
+  where
+    knownRedFour =
+        applyEvents
+            (initGame @RefSieve 0 ["alice", "bob", "carol"] 0)
+            ( map
+                Draw
+                [ DrawEvent Nothing 0 0
+                , DrawEvent Nothing 1 0
+                , DrawEvent Nothing 2 0
+                , DrawEvent Nothing 3 0
+                , DrawEvent Nothing 4 0
+                , DrawEvent (Just $ CardIdentity 4 0) 5 1
+                , DrawEvent (Just $ CardIdentity 1 1) 6 1
+                , DrawEvent (Just $ CardIdentity 1 2) 7 1
+                , DrawEvent (Just $ CardIdentity 1 3) 8 1
+                , DrawEvent (Just $ CardIdentity 1 4) 9 1
+                , DrawEvent (Just $ CardIdentity 3 0) 10 2
+                , DrawEvent (Just $ CardIdentity 3 0) 11 2
+                , DrawEvent (Just $ CardIdentity 2 1) 12 2
+                , DrawEvent (Just $ CardIdentity 2 2) 13 2
+                , DrawEvent (Just $ CardIdentity 2 3) 14 2
+                ]
+                ++ [ Clue $ ClueEvent (ColorClue 0) [5] 0 1
+                   , Clue $ ClueEvent (RankClue 4) [5] 0 1
+                   , Discard $ DiscardEvent (CardIdentity 3 0) 10 2
+                   ]
+            )
 
 tests :: TestTree
 tests =
