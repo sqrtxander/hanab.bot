@@ -29,10 +29,12 @@ library
         Client.Lobby
         Client.Records
         Client.State
-        Game
+        Game.Functions
+        Game.Play
+        Game.State
+        GameEvents
         Strategy
         Strategy.RefSieve
-        Strategy.Rules
 
     build-depends:
         , aeson

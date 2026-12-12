@@ -16,7 +16,7 @@ module Client.Lobby (
 import Client.Fold (applyGameEvent)
 import Client.Records
 import Client.State
-import Game (CardNote (..), formatNote)
+import GameEvents (CardNote (..), formatNote)
 import Strategy
 import Strategy.RefSieve (RefSieve)
 

@@ -2,7 +2,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Commit notes, then dispatch one game event to the strategy interpret
-functions. Rules updates live in Strategy.Rules and run inside interpret.
+functions. Rules updates live in Game.Rules and run inside interpret.
 Unknown events leave the game unchanged and return a warning the client logs.
 -}
 module Client.Fold (
@@ -10,7 +10,7 @@ module Client.Fold (
 ) where
 
 import Data.Map.Strict qualified as Map
-import Game
+import GameEvents
 import Strategy
 
 {- | Merge gameNewNotes into gameNotes and clear the delta buffer.

@@ -14,7 +14,7 @@ module Client.Records (
 
 import Data.Aeson
 import GHC.Generics (Generic)
-import Game (GameEvent, genericFromJSON)
+import GameEvents (GameEvent, genericFromJSON)
 
 data Welcome = Welcome
     { welcomePlayingAtTables :: [Int]

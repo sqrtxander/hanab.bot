@@ -4,7 +4,7 @@
 {- | Shared rules-level game updates. Strategies apply these inside interpret,
 then compare the pre-event game with the post-rules game.
 -}
-module Strategy.Rules (
+module Game.Play (
     applyDraw,
     applyClue,
     applyDiscard,
@@ -13,14 +13,16 @@ module Strategy.Rules (
     applyTurn,
 ) where
 
+import Data.Map.Strict qualified as Map
 import Data.Sequence qualified as Seq
-import Game
+import GameEvents
 import Strategy
 
 applyDraw :: forall s. (Strategy s) => Game s -> DrawEvent -> Game s
 applyDraw game@Game{..} DrawEvent{..} =
     game
         { gameDeckRemaining = gameDeckRemaining - 1
+        , gameRemainingCardIdentities = gameRemainingCardIdentities'
         , gamePlayers = gamePlayers'
         }
   where
@@ -33,6 +35,9 @@ applyDraw game@Game{..} DrawEvent{..} =
             (\p -> p{playerHand = card Seq.<| playerHand p})
             drawEventPlayerIndex
             gamePlayers
+    gameRemainingCardIdentities' = case drawEventIdentity of
+        Nothing -> gameRemainingCardIdentities
+        Just identity -> Map.update (\n -> Just (n - 1)) identity gameRemainingCardIdentities
 
 applyClue :: forall s. (Strategy s) => Game s -> ClueEvent -> Game s
 applyClue game@Game{..} ClueEvent{..} =
@@ -56,40 +61,64 @@ applyClue game@Game{..} ClueEvent{..} =
             gamePlayers
 
 applyDiscard :: forall s. (Strategy s) => Game s -> DiscardEvent -> Game s
-applyDiscard game DiscardEvent{..} =
+applyDiscard game@Game{..} DiscardEvent{..} =
     addCardToDiscard
         discardEventOrder
         discardEventIdentity
         ( removeCardFromHand
             discardEventOrder
             discardEventPlayerIndex
-            game{gameClueTokens = gameClueTokens game + 1}
+            game
+                { gameClueTokens = gameClueTokens + 1
+                , gameRemainingCardIdentities = gameRemainingCardIdentities'
+                }
         )
+  where
+    gameRemainingCardIdentities'
+        | discardEventPlayerIndex == gameOurPlayerIndex =
+            Map.update (\n -> Just (n - 1)) discardEventIdentity gameRemainingCardIdentities
+        | otherwise = gameRemainingCardIdentities
 
 applyPlay :: forall s. (Strategy s) => Game s -> PlayEvent -> Game s
-applyPlay game PlayEvent{..} =
+applyPlay game@Game{..} PlayEvent{..} =
     addCardToStacks
         playEventIdentity
         ( removeCardFromHand
             playEventOrder
             playEventPlayerIndex
-            game{gameClueTokens = gameClueTokens'}
+            game
+                { gameClueTokens = gameClueTokens'
+                , gameRemainingCardIdentities = gameRemainingCardIdentities'
+                }
         )
   where
     gameClueTokens' = case cardIdentityRank playEventIdentity of
-        5 -> gameClueTokens game + 1
-        _ -> gameClueTokens game
+        5 -> gameClueTokens + 1
+        _ -> gameClueTokens
+
+    gameRemainingCardIdentities'
+        | playEventPlayerIndex == gameOurPlayerIndex =
+            Map.update (\n -> Just (n - 1)) playEventIdentity gameRemainingCardIdentities
+        | otherwise = gameRemainingCardIdentities
 
 applyMisplay :: forall s. (Strategy s) => Game s -> MisplayEvent -> Game s
-applyMisplay game MisplayEvent{..} =
+applyMisplay game@Game{..} MisplayEvent{..} =
     addCardToDiscard
         misplayEventOrder
         misplayEventIdentity
         ( removeCardFromHand
             misplayEventOrder
             misplayEventPlayerIndex
-            game{gameStrikes = gameStrikes game + 1}
+            game
+                { gameStrikes = gameStrikes + 1
+                , gameRemainingCardIdentities = gameRemainingCardIdentities'
+                }
         )
+  where
+    gameRemainingCardIdentities'
+        | misplayEventPlayerIndex == gameOurPlayerIndex =
+            Map.update (\n -> Just (n - 1)) misplayEventIdentity gameRemainingCardIdentities
+        | otherwise = gameRemainingCardIdentities
 
 applyTurn :: forall s. (Strategy s) => Game s -> TurnEvent -> Game s
 applyTurn game TurnEvent{..} =

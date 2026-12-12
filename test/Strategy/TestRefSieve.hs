@@ -4,7 +4,7 @@ import Client.Fold (applyGameEvent)
 import Data.Foldable (Foldable (toList))
 import Data.Map.Strict qualified as Map
 import Data.Sequence qualified as Seq
-import Game (
+import GameEvents (
     CardIdentity (..),
     CardNote (..),
     Clue (..),

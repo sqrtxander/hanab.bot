@@ -2,7 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 
-module Game (
+module GameEvents (
     CardIdentity (..),
     Clue (..),
     Move (..),
@@ -38,11 +38,12 @@ where @prefix@ is the type name (e.g. @welcomeUsername@ for @Welcome@).
 genericFromJSON :: (Generic a, GFromJSON Zero (Rep a)) => String -> Value -> Parser a
 genericFromJSON prefix = genericParseJSON defaultOptions{fieldLabelModifier = lowerFirst prefix}
 
+-- | CardIdentity rank suit
 data CardIdentity = CardIdentity
     { cardIdentityRank :: Int
     , cardIdentitySuitIndex :: Int
     }
-    deriving (Show, Generic)
+    deriving (Show, Generic, Eq, Ord)
 instance FromJSON CardIdentity where
     parseJSON = genericFromJSON "cardIdentity"
 

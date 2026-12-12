@@ -23,7 +23,9 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Sequence (Seq)
 import Data.Sequence qualified as Seq
-import Game (
+import Game.Functions (copiesOfRank)
+import GameEvents (
+    CardIdentity (..),
     CardNote,
     ClueEvent,
     DiscardEvent,
@@ -60,6 +62,7 @@ data Game s = Game
     , gameStrikes :: Int
     , gamePlayers :: Seq (Player s)
     , gameDeckRemaining :: Int
+    , gameRemainingCardIdentities :: Map CardIdentity Int
     , gameOurPlayerIndex :: Int
     , gamePlayStacks :: Seq Int
     , gameDiscardPile :: Seq (Card s)
@@ -97,6 +100,12 @@ initGame tableID playerNames ourPlayerIndex =
         , gameStrikes = 0
         , gamePlayers = Seq.fromList (map initPlayer playerNames)
         , gameDeckRemaining = 50
+        , gameRemainingCardIdentities =
+            Map.fromList
+                [ (CardIdentity rank suit, copiesOfRank rank)
+                | rank <- [1, 2, 3, 4, 5]
+                , suit <- [0, 1, 2, 3, 4]
+                ]
         , gameOurPlayerIndex = ourPlayerIndex
         , gamePlayStacks = Seq.replicate 5 0
         , gameDiscardPile = Seq.empty
