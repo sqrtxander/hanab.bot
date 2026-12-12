@@ -2,9 +2,11 @@ module Strategy.TestRefSieve (tests) where
 
 import Client.Fold (applyGameEvent)
 import Data.Foldable (Foldable (toList))
+import Data.Map.Strict qualified as Map
 import Data.Sequence qualified as Seq
 import Game (
     CardIdentity (..),
+    CardNote (..),
     Clue (..),
     ClueEvent (..),
     DrawEvent (..),
@@ -54,25 +56,27 @@ threePlayerGame = foldl' (\acc -> fst . applyGameEvent acc) initialGame initialD
             , DrawEvent (Just $ CardIdentity 5 2) 14 2
             ]
 
+-- | isCardIdentity identity card
 isCardIdentity :: forall s. (Bot s) => CardIdentity -> Card s -> Bool
 isCardIdentity identity card =
     Just (cardIdentitySuitIndex identity) == cardSuitIndex card
         && Just (cardIdentityRank identity) == cardRank card
 
--- | game playerIndex
+-- | getPlayer game playerIndex
 getPlayer :: forall s. (Bot s) => Game s -> Int -> Player s
 getPlayer game = Seq.index (gamePlayers game)
 
--- | game playerIndex cardIndex
+-- | getPlayerCard game playerIndex cardIndex
 getPlayerCard :: forall s. (Bot s) => Game s -> Int -> Int -> Card s
 getPlayerCard game playerIndex cardIndex =
     let player = getPlayer game playerIndex
      in Seq.index (playerHand player) cardIndex
 
+-- | getPlayerChopIndex game playerIndex
 getPlayerChopIndex :: Game RefSieve -> Int -> Maybe Int
 getPlayerChopIndex game = refSievePlayerChopIndex . playerStrategy . getPlayer game
 
--- | game playerIndex
+-- | getPlayableCardIndexes game playerIndex
 getPlayableCardIndexes :: Game RefSieve -> Int -> [Int]
 getPlayableCardIndexes game playerIndex =
     let hand = playerHand $ getPlayer game playerIndex
@@ -80,11 +84,13 @@ getPlayableCardIndexes game playerIndex =
             Seq.filter
                 (refSieveCardPlayable . cardStrategy . snd)
                 (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
-     in toList $ fmap fst playable
+     in map fst (toList playable)
 
+-- | applyEvents game events
 applyEvents :: forall s. (Bot s) => Game s -> [GameEvent] -> Game s
 applyEvents = foldl' (\acc -> fst . applyGameEvent acc)
 
+-- | setCardsClued game playerIndex orders
 setCardsClued :: Game RefSieve -> Int -> [Int] -> Game RefSieve
 setCardsClued game playerIndex orders =
     let player = getPlayer game playerIndex
@@ -95,6 +101,10 @@ setCardsClued game playerIndex orders =
         newHand = fmap updateCard (playerHand player)
         newPlayers = Seq.update playerIndex player{playerHand = newHand} (gamePlayers game)
      in game{gamePlayers = newPlayers}
+
+-- | setStacks game stacks
+setStacks :: forall s. (Bot s) => Game s -> [Int] -> Game s
+setStacks game stacks = game{gamePlayStacks = Seq.fromList stacks}
 
 rankClueTests :: TestTree
 rankClueTests =
@@ -170,7 +180,7 @@ colorClueTests =
                 )
                 2
                 @?= Just 2
-        , testCase "A color clue that touches slot 1 wrpas around to target slot n" $
+        , testCase "A color clue that touches slot 1 wraps around to target slot n" $
             getPlayableCardIndexes
                 ( applyEvents
                     threePlayerGame
@@ -196,6 +206,25 @@ colorClueTests =
                 @?= [0]
         ]
 
+noteTests :: TestTree
+noteTests =
+    testGroup
+        "Strategy.RefSieve.Notes"
+        [ testCase "known trash from color clue gets a [kt] note" $
+            Map.filter
+                (== "[kt]")
+                ( Map.map
+                    cardNoteText
+                    ( gameNewNotes
+                        ( applyEvents
+                            (setStacks threePlayerGame [5, 0, 0, 0, 0])
+                            [Clue $ ClueEvent (ColorClue 0) [5, 8] 0 1]
+                        )
+                    )
+                )
+                @?= Map.fromList [(5, "[kt]"), (8, "[kt]")]
+        ]
+
 tests :: TestTree
 tests =
     testGroup
@@ -206,4 +235,5 @@ tests =
             $ isCardIdentity (CardIdentity 1 0) (getPlayerCard threePlayerGame 1 4)
         , rankClueTests
         , colorClueTests
+        , noteTests
         ]

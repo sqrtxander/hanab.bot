@@ -29,8 +29,6 @@ data RefSieveCard = RefSieveCard
     { refSieveCardClued :: Bool
     , refSieveCardPTD :: Bool
     , refSieveCardPlayable :: Bool
-    , refSieveCardLastPossibleSuits :: [Int]
-    , refSieveCardLastPossibleRanks :: [Int]
     }
     deriving (Show)
 
@@ -84,24 +82,12 @@ refSieveClearPlayableIfKnownTrash game card
         card{cardStrategy = (cardStrategy card){refSieveCardPlayable = False}}
     | otherwise = card
 
--- | Snapshot current possibles onto CardInfo for the next event's before/after compare.
-refSieveSyncLastPossibles :: Card RefSieve -> Card RefSieve
-refSieveSyncLastPossibles card@Card{..} =
-    card
-        { cardStrategy =
-            cardStrategy
-                { refSieveCardLastPossibleSuits = cardPossibleSuits
-                , refSieveCardLastPossibleRanks = cardPossibleRanks
-                }
-        }
-
 refSieveNewlyKnownTrash :: Game RefSieve -> Card RefSieve -> Bool
 refSieveNewlyKnownTrash game card =
-    let RefSieveCard{..} = cardStrategy card
-        before =
+    let before =
             card
-                { cardPossibleSuits = refSieveCardLastPossibleSuits
-                , cardPossibleRanks = refSieveCardLastPossibleRanks
+                { cardPossibleSuits = cardPrevPossibleSuits card
+                , cardPossibleRanks = cardPrevPossibleRanks card
                 }
      in refSieveIsKnownTrash game card
             && not (refSieveIsKnownTrash game before)
@@ -182,7 +168,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
                             , refSieveCardPlayable = refSieveCardPlayable || referred
                             }
                     }
-         in refSieveSyncLastPossibles $ refSieveClearPlayableIfKnownTrash game updated
+         in refSieveClearPlayableIfKnownTrash game updated
     updatedHand = Seq.mapWithIndex updateCard receiverHand
     targetOrder = cardOrder . Seq.index receiverHand <$> targetIndex
     playNotes =
@@ -281,18 +267,16 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..}
         | otherwise = targetIndex
     updateCard card@Card{..}
         | cardOrder `elem` clueEventOrders =
-            refSieveSyncLastPossibles $
-                refSieveClearPlayableIfKnownTrash game $
-                    card
-                        { cardStrategy =
-                            cardStrategy
-                                { refSieveCardClued = True
-                                , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
-                                }
-                        }
+            refSieveClearPlayableIfKnownTrash game $
+                card
+                    { cardStrategy =
+                        cardStrategy
+                            { refSieveCardClued = True
+                            , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
+                            }
+                    }
         | otherwise =
-            refSieveSyncLastPossibles $
-                refSieveClearPlayableIfKnownTrash game card
+            refSieveClearPlayableIfKnownTrash game card
     updatedHand = fmap updateCard receiverHand
 
 refSieveInterpretDiscard :: Game RefSieve -> DiscardEvent -> Game RefSieve
@@ -310,7 +294,7 @@ refSieveInterpretPlay game@Game{..} _ =
     updatePlayer p@Player{..} =
         let newHand =
                 fmap
-                    (refSieveSyncLastPossibles . refSieveClearPlayableIfKnownTrash game)
+                    (refSieveClearPlayableIfKnownTrash game)
                     playerHand
          in p
                 { playerHand = newHand
@@ -519,6 +503,8 @@ refSieveDecideMove g@Game{..}
                 , cardOrder = 0
                 , cardPossibleSuits = suits
                 , cardPossibleRanks = ranks
+                , cardPrevPossibleSuits = suits
+                , cardPrevPossibleRanks = ranks
                 , cardStrategy = initCardInfo @RefSieve
                 }
             )
@@ -767,8 +753,6 @@ instance Strategy RefSieve where
             { refSieveCardClued = False
             , refSieveCardPTD = False
             , refSieveCardPlayable = False
-            , refSieveCardLastPossibleSuits = [0, 1, 2, 3, 4]
-            , refSieveCardLastPossibleRanks = [1, 2, 3, 4, 5]
             }
     initPlayerInfo =
         RefSievePlayer

@@ -30,6 +30,26 @@ commitNewNotes game@Game{..} =
         , gameNewNotes = Map.empty
         }
 
+{- | Snapshot current possibles onto Card for the next event's before/after
+compare.
+-}
+syncLastPossibles :: forall s. (Bot s) => Game s -> Int -> Game s
+syncLastPossibles game@Game{..} receiverIndex =
+    game
+        { gamePlayers = gamePlayers'
+        }
+  where
+    syncLastPossiblesCard card =
+        card
+            { cardPrevPossibleSuits = cardPossibleSuits card
+            , cardPrevPossibleRanks = cardPossibleRanks card
+            }
+    gamePlayers' =
+        Seq.adjust'
+            (\p -> p{playerHand = fmap syncLastPossiblesCard (playerHand p)})
+            receiverIndex
+            gamePlayers
+
 {- | Commit pending notes, then apply one event (rules update + interpret).
 After this, gameNewNotes holds only notes from that interpret.
 -}
@@ -53,12 +73,15 @@ handleGameEvent game@Game{..} (Draw ev@DrawEvent{..}) =
     card = initCard suitIndex rank drawEventOrder
     gamePlayers' = Seq.adjust' (\p -> p{playerHand = card Seq.<| playerHand p}) drawEventPlayerIndex gamePlayers
 handleGameEvent game@Game{..} (Clue ev@ClueEvent{..}) =
-    ( interpretClue
-        game
-            { gameClueTokens = gameClueTokens - 1
-            , gamePlayers = gamePlayers'
-            }
-        ev
+    ( syncLastPossibles
+        ( interpretClue
+            game
+                { gameClueTokens = gameClueTokens - 1
+                , gamePlayers = gamePlayers'
+                }
+            ev
+        )
+        clueEventReceiverIndex
     , []
     )
   where

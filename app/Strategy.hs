@@ -83,6 +83,8 @@ data Card s = Card
     , cardOrder :: Int
     , cardPossibleSuits :: [Int]
     , cardPossibleRanks :: [Int]
+    , cardPrevPossibleSuits :: [Int]
+    , cardPrevPossibleRanks :: [Int]
     , cardStrategy :: CardInfo s
     }
 
@@ -128,5 +130,7 @@ initCard suitIndex rank order =
         , cardOrder = order
         , cardPossibleSuits = [0, 1, 2, 3, 4]
         , cardPossibleRanks = [1, 2, 3, 4, 5]
+        , cardPrevPossibleSuits = [0, 1, 2, 3, 4]
+        , cardPrevPossibleRanks = [1, 2, 3, 4, 5]
         , cardStrategy = initCardInfo @s
         }
