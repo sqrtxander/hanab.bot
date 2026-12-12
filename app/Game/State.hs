@@ -88,9 +88,9 @@ isKnownTrash game@Game{..} Card{..} playerIndex =
 All copies of a lower rank in this suit have been discarded.
 -}
 isStranded :: forall s. (Bot s) => Game s -> CardIdentity -> Bool
-isStranded game identity@CardIdentity{..} =
+isStranded game CardIdentity{..} =
     or
-        [ discardedCount game identity == copiesOfRank rank
+        [ discardedCount game (CardIdentity rank cardIdentitySuitIndex) == copiesOfRank rank
         | rank <- [1 .. cardIdentityRank - 1]
         ]
 

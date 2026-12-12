@@ -81,10 +81,10 @@ refSieveNewlyKnownTrash before afterCard =
 
 refSieveUpdateKnownTrash :: Game RefSieve -> Game RefSieve -> Game RefSieve
 refSieveUpdateKnownTrash before game@Game{..} =
-    game
-        { gamePlayers = newPlayers
-        , gameNewNotes = Map.union (refSieveKTNotes before game) gameNewNotes
-        }
+    let updated = game{gamePlayers = newPlayers}
+     in updated
+            { gameNewNotes = Map.union (refSieveKTNotes before updated) gameNewNotes
+            }
   where
     updateKnownTrashCard playerIndex card@Card{..} =
         let isKT = isKnownTrash game card playerIndex
