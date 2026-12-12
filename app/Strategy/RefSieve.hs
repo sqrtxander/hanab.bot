@@ -115,6 +115,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
                         , playerStrategy =
                             (playerStrategy p)
                                 { refSievePlayerHasSafe = refSieveHasSafeAction game updatedHand
+                                , refSievePlayerChopIndex = updatedChopIndex
                                 }
                         }
                 )
@@ -130,6 +131,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
     isUnclued c = not (refSieveCardClued (cardStrategy c))
     isNewlyTouched c =
         (cardOrder c `elem` clueEventOrders) && isUnclued c
+    notTouched c = (cardOrder c `notElem` clueEventOrders) && isUnclued c
     isFillIn =
         any
             ( \c ->
@@ -140,6 +142,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
             receiverHand
     uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
     newTouchedIndexes = fst <$> Seq.filter (isNewlyTouched . snd) enumeratedReceiverHand
+    notTouchedIndexes = fst <$> Seq.filter (notTouched . snd) enumeratedReceiverHand
     focusIndex
         | isFillIn || null newTouchedIndexes = Nothing
         | otherwise =
@@ -171,6 +174,14 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
          in refSieveClearPlayableIfKnownTrash game updated
     updatedHand = Seq.mapWithIndex updateCard receiverHand
     targetOrder = cardOrder . Seq.index receiverHand <$> targetIndex
+    updatedChopIndex =
+        let onOrRightOfChop = case chopIndex of
+                Nothing -> Seq.empty
+                Just c -> Seq.filter (>= c) notTouchedIndexes
+         in if null onOrRightOfChop
+                then Nothing
+                else Just . minimum $ onOrRightOfChop
+
     playNotes =
         Map.fromList $
             [ (order, CardNote gameTurn "play")
