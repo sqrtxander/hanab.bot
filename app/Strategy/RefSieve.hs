@@ -92,6 +92,117 @@ refSieveNewlyKnownTrash game card =
      in refSieveIsKnownTrash game card
             && not (refSieveIsKnownTrash game before)
 
+refSieveIsUnclued :: Card RefSieve -> Bool
+refSieveIsUnclued = not . refSieveCardClued . cardStrategy
+
+refSieveEnumerateHand :: Seq.Seq (Card RefSieve) -> Seq.Seq (Int, Card RefSieve)
+refSieveEnumerateHand hand =
+    Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand
+
+refSieveIndexesWhere ::
+    (Card RefSieve -> Bool) ->
+    Seq.Seq (Card RefSieve) ->
+    Seq.Seq Int
+refSieveIndexesWhere keep hand =
+    fst <$> Seq.filter (keep . snd) (refSieveEnumerateHand hand)
+
+refSieveUncluedIndexes :: Seq.Seq (Card RefSieve) -> Seq.Seq Int
+refSieveUncluedIndexes = refSieveIndexesWhere refSieveIsUnclued
+
+refSieveNewlyTouchedIndexes ::
+    (Card RefSieve -> Bool) ->
+    Seq.Seq (Card RefSieve) ->
+    Seq.Seq Int
+refSieveNewlyTouchedIndexes isMatch =
+    refSieveIndexesWhere (\card -> refSieveIsUnclued card && isMatch card)
+
+refSieveNotTouchedIndexes :: [Int] -> Seq.Seq (Card RefSieve) -> Seq.Seq Int
+refSieveNotTouchedIndexes orders =
+    refSieveIndexesWhere (\card -> refSieveIsUnclued card && cardOrder card `notElem` orders)
+
+-- | Fill-in Clue: an already-clued touched card is known playable or known trash.
+refSieveIsFillIn :: Game RefSieve -> [Int] -> Seq.Seq (Card RefSieve) -> Bool
+refSieveIsFillIn game orders =
+    any
+        ( \card ->
+            cardOrder card `elem` orders
+                && not (refSieveIsUnclued card)
+                && (refSieveIsKnownPlayable game card || refSieveIsKnownTrash game card)
+        )
+
+refSieveUncluedRightOf :: Seq.Seq Int -> Int -> Maybe Int
+refSieveUncluedRightOf unclued idx =
+    case Seq.findIndexL (> idx) unclued of
+        Just i -> Just (Seq.index unclued i)
+        Nothing -> Nothing
+
+refSieveUncluedLeftOfWrap :: Seq.Seq Int -> Int -> Maybe Int
+refSieveUncluedLeftOfWrap unclued focus = do
+    pos <- Seq.elemIndexL focus unclued
+    let prevPos =
+            if pos == 0
+                then Seq.length unclued - 1
+                else pos - 1
+    pure (Seq.index unclued prevPos)
+
+refSieveUncluedRightOfWrap :: Seq.Seq Int -> Int -> Maybe Int
+refSieveUncluedRightOfWrap unclued target = do
+    pos <- Seq.elemIndexL target unclued
+    let nextPos =
+            if pos == Seq.length unclued - 1
+                then 0
+                else pos + 1
+    pure (Seq.index unclued nextPos)
+
+-- | Leftmost newly touched card to the right of chop, else leftmost newly touched.
+refSievePlayFocusIndex :: Maybe Int -> Seq.Seq Int -> Maybe Int
+refSievePlayFocusIndex chopIndex newlyTouched
+    | null newlyTouched = Nothing
+    | otherwise =
+        let rightOfChop = case chopIndex of
+                Nothing -> Seq.empty
+                Just c -> Seq.filter (> c) newlyTouched
+         in Just . minimum $
+                if null rightOfChop then newlyTouched else rightOfChop
+
+-- | Previously unclued card to the left of the focus, wrapping.
+refSievePlayTargetIndex :: Seq.Seq Int -> Maybe Int -> Maybe Int
+refSievePlayTargetIndex unclued focusIndex =
+    focusIndex >>= refSieveUncluedLeftOfWrap unclued
+
+-- | Leftmost unclued untouched card on or right of chop; Nothing locks.
+refSievePlayChopIndex :: Maybe Int -> Seq.Seq Int -> Maybe Int
+refSievePlayChopIndex chopIndex notTouchedIndexes =
+    let onOrRightOfChop = case chopIndex of
+            Nothing -> Seq.empty
+            Just c -> Seq.filter (>= c) notTouchedIndexes
+     in if null onOrRightOfChop
+            then Nothing
+            else Just (minimum onOrRightOfChop)
+
+refSieveOnOrRightOfChop :: Maybe Int -> Int -> Bool
+refSieveOnOrRightOfChop chopIndex idx = case chopIndex of
+    Just c -> idx >= c
+    Nothing -> False
+
+-- | Leftmost valid discard-clue focus on or right of chop.
+refSieveDiscardFocusIndex :: Maybe Int -> Seq.Seq Int -> Seq.Seq Int -> Maybe Int
+refSieveDiscardFocusIndex chopIndex unclued newlyTouched =
+    let isValidFocus idx =
+            refSieveOnOrRightOfChop chopIndex idx
+                && case refSieveUncluedRightOf unclued idx of
+                    Nothing -> True
+                    Just target -> target `notElem` newlyTouched
+        focusCandidates = Seq.filter isValidFocus newlyTouched
+     in if null focusCandidates
+            then Nothing
+            else Just (minimum focusCandidates)
+
+-- | Previously unclued card to the right of the focus. Nothing means Lock.
+refSieveDiscardTargetIndex :: Seq.Seq Int -> Maybe Int -> Maybe Int
+refSieveDiscardTargetIndex unclued focusIndex =
+    focusIndex >>= refSieveUncluedRightOf unclued
+
 refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
 -- Color clues are (usually) referential play clues
 -- The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
@@ -126,39 +237,15 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
   where
     receiverHand = playerHand (Seq.index gamePlayers clueEventReceiverIndex)
     chopIndex = refSievePlayerChopIndex $ playerStrategy (Seq.index gamePlayers clueEventReceiverIndex)
-    handSize = Seq.length receiverHand
-    enumeratedReceiverHand = Seq.zip (Seq.fromList [0 .. handSize - 1]) receiverHand
-    isUnclued c = not (refSieveCardClued (cardStrategy c))
-    isNewlyTouched c =
-        (cardOrder c `elem` clueEventOrders) && isUnclued c
-    notTouched c = (cardOrder c `notElem` clueEventOrders) && isUnclued c
-    isFillIn =
-        any
-            ( \c ->
-                cardOrder c `elem` clueEventOrders
-                    && not (isUnclued c)
-                    && (refSieveIsKnownPlayable game c || refSieveIsKnownTrash game c)
-            )
-            receiverHand
-    uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
-    newTouchedIndexes = fst <$> Seq.filter (isNewlyTouched . snd) enumeratedReceiverHand
-    notTouchedIndexes = fst <$> Seq.filter (notTouched . snd) enumeratedReceiverHand
+    isFillIn = refSieveIsFillIn game clueEventOrders receiverHand
+    uncluedIndexes = refSieveUncluedIndexes receiverHand
+    newTouchedIndexes =
+        refSieveNewlyTouchedIndexes (\card -> cardOrder card `elem` clueEventOrders) receiverHand
+    notTouchedIndexes = refSieveNotTouchedIndexes clueEventOrders receiverHand
     focusIndex
-        | isFillIn || null newTouchedIndexes = Nothing
-        | otherwise =
-            let rightOfChop = case chopIndex of
-                    Nothing -> Seq.empty
-                    Just c -> Seq.filter (> c) newTouchedIndexes
-             in Just . minimum $
-                    if null rightOfChop then newTouchedIndexes else rightOfChop
-    targetIndex = do
-        focus <- focusIndex
-        pos <- Seq.elemIndexL focus uncluedIndexes
-        let prevPos =
-                if pos == 0
-                    then Seq.length uncluedIndexes - 1
-                    else pos - 1
-        Just (Seq.index uncluedIndexes prevPos)
+        | isFillIn = Nothing
+        | otherwise = refSievePlayFocusIndex chopIndex newTouchedIndexes
+    targetIndex = refSievePlayTargetIndex uncluedIndexes focusIndex
     updateCard idx card@Card{..} =
         let touched = cardOrder `elem` clueEventOrders
             referred = Just idx == targetIndex
@@ -174,13 +261,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
          in refSieveClearPlayableIfKnownTrash game updated
     updatedHand = Seq.mapWithIndex updateCard receiverHand
     targetOrder = cardOrder . Seq.index receiverHand <$> targetIndex
-    updatedChopIndex =
-        let onOrRightOfChop = case chopIndex of
-                Nothing -> Seq.empty
-                Just c -> Seq.filter (>= c) notTouchedIndexes
-         in if null onOrRightOfChop
-                then Nothing
-                else Just . minimum $ onOrRightOfChop
+    updatedChopIndex = refSievePlayChopIndex chopIndex notTouchedIndexes
 
     playNotes =
         Map.fromList $
@@ -190,7 +271,7 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
                 ++ [ (cardOrder c, CardNote gameTurn "play")
                    | c <- toList updatedHand
                    , cardOrder c `elem` clueEventOrders
-                   , not (isUnclued c)
+                   , not (refSieveIsUnclued c)
                    , refSieveIsKnownPlayable game c
                    , Just (cardOrder c) /= targetOrder
                    ]
@@ -236,43 +317,21 @@ refSieveInterpretClue game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..}
     receiver = Seq.index gamePlayers clueEventReceiverIndex
     receiverHand = playerHand receiver
     chopIndex = refSievePlayerChopIndex (playerStrategy receiver)
-    handSize = Seq.length receiverHand
-    enumeratedReceiverHand = Seq.zip (Seq.fromList [0 .. handSize - 1]) receiverHand
-    isUnclued c = not (refSieveCardClued (cardStrategy c))
-    isNewlyTouched c =
-        (cardOrder c `elem` clueEventOrders) && isUnclued c
-    isFillIn =
-        any
-            ( \c ->
-                cardOrder c `elem` clueEventOrders
-                    && not (isUnclued c)
-                    && (refSieveIsKnownPlayable game c || refSieveIsKnownTrash game c)
-            )
-            receiverHand
+    isFillIn = refSieveIsFillIn game clueEventOrders receiverHand
+    -- Playable Rank: every copy of this rank is currently playable.
     isPlayableRank =
         and
             [ let top = Seq.index gamePlayStacks suit
                in top + 1 == rank
             | suit <- [0, 1, 2, 3, 4]
             ]
-    uncluedIndexes = fst <$> Seq.filter (isUnclued . snd) enumeratedReceiverHand
-    newTouchedIndexes = fst <$> Seq.filter (isNewlyTouched . snd) enumeratedReceiverHand
-    uncluedRightOf idx = case Seq.findIndexL (> idx) uncluedIndexes of
-        Just i -> Just (Seq.index uncluedIndexes i)
-        Nothing -> Nothing
-    onOrRightOfChop idx = case chopIndex of
-        Just c -> idx >= c
-        Nothing -> False
-    isValidFocus idx =
-        onOrRightOfChop idx
-            && case uncluedRightOf idx of
-                Nothing -> True
-                Just t -> t `notElem` newTouchedIndexes
-    focusCandidates = Seq.filter isValidFocus newTouchedIndexes
+    uncluedIndexes = refSieveUncluedIndexes receiverHand
+    newTouchedIndexes =
+        refSieveNewlyTouchedIndexes (\card -> cardOrder card `elem` clueEventOrders) receiverHand
     focusIndex
-        | isFillIn || isPlayableRank || null focusCandidates = Nothing
-        | otherwise = Just (minimum focusCandidates)
-    targetIndex = focusIndex >>= uncluedRightOf
+        | isFillIn || isPlayableRank = Nothing
+        | otherwise = refSieveDiscardFocusIndex chopIndex uncluedIndexes newTouchedIndexes
+    targetIndex = refSieveDiscardTargetIndex uncluedIndexes focusIndex
     newChopIndex
         | isFillIn || isPlayableRank = chopIndex
         | otherwise = targetIndex
@@ -441,49 +500,18 @@ refSieveDecideMove g@Game{..}
     canClue = gameClueTokens > 0
     canDiscard = gameClueTokens < 8
 
-    uncluedIndexes hand =
-        fst
-            <$> Seq.filter
-                (not . refSieveCardClued . cardStrategy . snd)
-                (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
-
     -- Focus card for a play-clue target: unclued card to its right, wrapping.
-    playFocusForTarget hand targetIdx = do
-        let unclued = uncluedIndexes hand
-        pos <- Seq.elemIndexL targetIdx unclued
-        let nextPos =
-                if pos == Seq.length unclued - 1
-                    then 0
-                    else pos + 1
-        pure (Seq.index unclued nextPos)
+    playFocusForTarget hand = refSieveUncluedRightOfWrap (refSieveUncluedIndexes hand)
 
     playClueTarget hand chopIndex color =
         let newlyTouched =
-                ( fst
-                    <$> Seq.filter
-                        ( \(_, card) ->
-                            not (refSieveCardClued (cardStrategy card))
-                                && cardSuitIndex card == Just color
-                        )
-                        (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
-                )
-            focus
-                | null newlyTouched = Nothing
-                | otherwise =
-                    let rightOfChop = case chopIndex of
-                            Nothing -> Seq.empty
-                            Just c -> Seq.filter (> c) newlyTouched
-                     in Just . minimum $
-                            if null rightOfChop then newlyTouched else rightOfChop
-            unclued = uncluedIndexes hand
-         in do
-                focusIdx <- focus
-                pos <- Seq.elemIndexL focusIdx unclued
-                let prevPos =
-                        if pos == 0
-                            then Seq.length unclued - 1
-                            else pos - 1
-                pure (Seq.index unclued prevPos)
+                refSieveNewlyTouchedIndexes
+                    (\card -> cardSuitIndex card == Just color)
+                    hand
+            unclued = refSieveUncluedIndexes hand
+         in refSievePlayTargetIndex
+                unclued
+                (refSievePlayFocusIndex chopIndex newlyTouched)
 
     colorWouldFillIn hand color =
         any
@@ -520,6 +548,7 @@ refSieveDecideMove g@Game{..}
                 }
             )
 
+    -- Rank is playable or already trash for every suit.
     isPlayableRank rank =
         and
             [ let top = Seq.index gamePlayStacks suit
@@ -530,35 +559,15 @@ refSieveDecideMove g@Game{..}
     discardClueTarget hand chopIndex rank
         | isPlayableRank rank = Nothing
         | rankWouldFillIn hand rank = Nothing
-        | otherwise =
+        | otherwise = do
             let newlyTouched =
-                    ( fst
-                        <$> Seq.filter
-                            ( \(_, card) ->
-                                not (refSieveCardClued (cardStrategy card))
-                                    && cardRank card == Just rank
-                            )
-                            (Seq.zip (Seq.fromList [0 .. Seq.length hand - 1]) hand)
-                    )
-                unclued = uncluedIndexes hand
-                uncluedRightOf idx = case Seq.findIndexL (> idx) unclued of
-                    Just i -> Just (Seq.index unclued i)
-                    Nothing -> Nothing
-                onOrRightOfChop idx = case chopIndex of
-                    Just c -> idx >= c
-                    Nothing -> False
-                isValidFocus idx =
-                    onOrRightOfChop idx
-                        && case uncluedRightOf idx of
-                            Nothing -> True
-                            Just t -> t `notElem` newlyTouched
-                focusCandidates = Seq.filter isValidFocus newlyTouched
-             in if null focusCandidates
-                    then Nothing
-                    else
-                        let focusIdx = minimum focusCandidates
-                         in -- Just Nothing means Lock; Just (Just t) means chop moves to t
-                            Just (uncluedRightOf focusIdx)
+                    refSieveNewlyTouchedIndexes
+                        (\card -> cardRank card == Just rank)
+                        hand
+                unclued = refSieveUncluedIndexes hand
+            focusIdx <- refSieveDiscardFocusIndex chopIndex unclued newlyTouched
+            -- Just Nothing means Lock; Just (Just t) means chop moves to t
+            pure (refSieveUncluedRightOf unclued focusIdx)
 
     maybeFillInClue
         | not canClue = Nothing
