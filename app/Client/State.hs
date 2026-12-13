@@ -18,6 +18,7 @@ import Data.Aeson
 import Data.IORef (IORef, atomicModifyIORef')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Set (Set)
 import Network.WebSockets qualified as WS
 import System.Log.Logger (Logger)
 
@@ -29,6 +30,7 @@ data Client = Client
     , clientTables :: IORef (Map Int Table)
     , clientPending :: IORef (Map Int (Maybe Value -> IO ()))
     , clientGames :: IORef (Map Int StrategyGame)
+    , clientPendingMoves :: IORef (Set Int)
     }
 
 send :: Client -> String -> Value -> IO ()

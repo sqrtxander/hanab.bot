@@ -20,10 +20,14 @@ import GameEvents (CardNote (..), formatNote)
 import Strategy
 import Strategy.RefSieve (RefSieve)
 
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception (SomeException, finally, try)
+import Control.Monad (unless, void)
 import Data.Aeson
 import Data.Foldable (foldlM)
 import Data.IORef (atomicModifyIORef', modifyIORef', readIORef)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text.Lazy qualified as TL
 import System.Log.Logger
 import Text.Pretty.Simple (pShow)
@@ -107,8 +111,49 @@ handleGameState c@Client{..} GameState{..} = do
                 ("Game state at table " ++ show gameStateTableId ++ ": " ++ TL.unpack (pShow game'))
             send c "gameLoaded" (object ["tableId" .= gameStateTableId])
             case gameCurrentPlayerIndex game' == gameOurPlayerIndex game' of
-                True -> send c "playerAction" (object ["tableId" .= gameStateTableId, "action" .= toJSON (decideMove game')])
+                True -> scheduleMove c gameStateTableId
                 False -> pure ()
+
+{- | Wait 3 seconds for this table only, then send a move if it is still ours.
+Other tables keep receiving and acting while this delay runs.
+-}
+scheduleMove :: Client -> Int -> IO ()
+scheduleMove c@Client{..} tableId = do
+    alreadyPending <-
+        atomicModifyIORef' clientPendingMoves $ \pending ->
+            if Set.member tableId pending
+                then (pending, True)
+                else (Set.insert tableId pending, False)
+    unless alreadyPending $
+        void $
+            forkIO $
+                finally
+                    ( do
+                        threadDelay 3000000
+                        result <- try sendPendingMove
+                        case result of
+                            Left (e :: SomeException) ->
+                                logL clientLogger WARNING ("Delayed move for table " ++ show tableId ++ " failed: " ++ show e)
+                            Right () -> pure ()
+                    )
+                    ( atomicModifyIORef' clientPendingMoves $ \pending ->
+                        (Set.delete tableId pending, ())
+                    )
+  where
+    sendPendingMove = do
+        mSGame <- getGame c tableId
+        case mSGame of
+            Just (StrategyGame game)
+                | gameCurrentPlayerIndex game == gameOurPlayerIndex game ->
+                    send
+                        c
+                        "playerAction"
+                        ( object
+                            [ "tableId" .= tableId
+                            , "action" .= toJSON (decideMove game)
+                            ]
+                        )
+            _ -> pure ()
 
 handleGameFinished :: Client -> GameFinished -> IO ()
 handleGameFinished c@Client{..} GameFinished{..} = do

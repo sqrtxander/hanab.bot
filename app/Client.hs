@@ -21,6 +21,7 @@ import Data.Aeson.Types (parseMaybe)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Encoding qualified as TLE
 import Network.WebSockets qualified as WS
@@ -130,6 +131,7 @@ client conn = do
     tables <- newIORef (Map.fromList [(tableID t, t) | t <- welcomeTables welcome])
     pending <- newIORef Map.empty
     games <- newIORef Map.empty
+    pendingMoves <- newIORef Set.empty
 
     let c =
             Client
@@ -140,6 +142,7 @@ client conn = do
                 , clientTables = tables
                 , clientPending = pending
                 , clientGames = games
+                , clientPendingMoves = pendingMoves
                 }
 
     logL logger INFO "Received welcome message"
