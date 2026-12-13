@@ -167,6 +167,14 @@ rankClueTests =
                 )
                 1
                 @?= Nothing
+        , testCase "A rank clue does not lock a hand on a reclue" $
+            getPlayerChopIndex
+                ( applyEvents
+                    (setCardsClued threePlayerGame 1 [5, 6, 7, 8])
+                    [Clue $ ClueEvent (RankClue 1) [5, 6] 0 1]
+                )
+                1
+                @?= Just 0
         ]
 
 colorClueTests :: TestTree

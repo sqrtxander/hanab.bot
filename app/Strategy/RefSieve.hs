@@ -218,23 +218,32 @@ refSieveDiscardTargetIndex unclued focusIndex =
     focusIndex >>= refSieveUncluedRightOf unclued
 
 refSieveInterpretClue :: Game RefSieve -> ClueEvent -> Game RefSieve
--- Color clues are (usually) referential play clues
--- The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
---     In the common case where slot #1 is chop, this means that the Focus is the leftmost newly touched card not on slot #1 if there is one, otherwise it's slot #1.
--- The Target of a Referential Play Clue is the previously unclued card to the left of the Focus, wrapping around if necessary.
---     As a consequence, when chop is on slot #1, the only way to give a Wraparound is to give a color clue that newly touches only slot #1. If the clue touches any other previously unclued card, it will be focused on that card instead, so it will not be a Wraparound.
---
--- Mark all clued cards with refSieveCardClued = True
--- Mark the target card with refSieveCardPlayable = True if one exists.
--- Update the receiver's refSievePlayerHasSafe from their hand after the clue.
---
--- Exceptions:
--- Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
 refSieveInterpretClue before ev =
     case clueEventClue ev of
         ColorClue _ -> refSieveInterpretColorClue before (applyClue before ev) ev
         RankClue _ -> refSieveInterpretRankClue before (applyClue before ev) ev
 
+{- | Playable Rank: Every copy of this rank can be played now or has already been played.
+At least one copy of this rank can be played now.
+-}
+isPlayableRank :: forall s. (Bot s) => Game s -> Int -> Bool
+isPlayableRank game rank =
+    all (\top -> top + 1 >= rank) (gamePlayStacks game)
+        && any (\top -> top + 1 == rank) (gamePlayStacks game)
+
+{- | Color clues are (usually) referential play clues
+The Focus of a Referential Play Clue is the leftmost newly touched card to the right of chop if there is one, otherwise it's the leftmost newly touched card.
+    In the common case where slot #1 is chop, this means that the Focus is the leftmost newly touched card not on slot #1 if there is one, otherwise it's slot #1.
+The Target of a Referential Play Clue is the previously unclued card to the left of the Focus, wrapping around if necessary.
+    As a consequence, when chop is on slot #1, the only way to give a Wraparound is to give a color clue that newly touches only slot #1. If the clue touches any other previously unclued card, it will be focused on that card instead, so it will not be a Wraparound.
+
+Mark all clued cards with refSieveCardClued = True
+Mark the target card with refSieveCardPlayable = True if one exists.
+Update the receiver's refSievePlayerHasSafe from their hand after the clue.
+
+Exceptions:
+Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
+-}
 refSieveInterpretColorClue :: Game RefSieve -> Game RefSieve -> ClueEvent -> Game RefSieve
 refSieveInterpretColorClue before game@Game{..} ClueEvent{clueEventClue = ColorClue _, ..} =
     game
@@ -308,19 +317,20 @@ refSieveInterpretColorClue before game@Game{..} ClueEvent{clueEventClue = ColorC
     gameNewNotes' = Map.union ktNotes playNotes
 refSieveInterpretColorClue _ game _ = game
 
--- Rank clues are (usually) referential discard clues
--- The Focus of a Referential Discard Clue is a bit more complicated—although the Focus is usually leftmost, a Referential Discard Clue never means to discard one of the cards it touches.
---     For example, a Referential Discard Clue that newly touches two consecutive cards does not target the right card of the two consecutive cards. That card is touched by the clue. The Target is actually the previously unclued card to the right of that card.
--- The Target of a Referential Discard Clue is the previously unclued card to the right of the Focus. If there is no card to the right of the Focus, then the clue has no target and it means to Lock.
--- The Focus of a Referential Discard Clue is the leftmost newly touched card that's on chop or to the right of chop; ignore cards whose Target (that is, the previously unclued card to the right) is also newly touched. (Referential Discard Clues which only touch cards to the left of chop are currently ill-defined.)
---
--- Mark all clued cards with refSieveCardClued = True
--- Update the player's chop index to the target index. If there is no target update the chop index to Nothing
--- Update the receiver's refSievePlayerHasSafe from their hand after the clue.
---
--- Exceptions:
--- Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
--- Playable Rank: When all of the cards of a particular rank are playable or trash, a clue of that rank is not a Referential Discard Clue; it just means to play the touched cards.
+{- | Rank clues are (usually) referential discard clues
+The Focus of a Referential Discard Clue is a bit more complicated—although the Focus is usually leftmost, a Referential Discard Clue never means to discard one of the cards it touches.
+    For example, a Referential Discard Clue that newly touches two consecutive cards does not target the right card of the two consecutive cards. That card is touched by the clue. The Target is actually the previously unclued card to the right of that card.
+The Target of a Referential Discard Clue is the previously unclued card to the right of the Focus. If there is no card to the right of the Focus, then the clue has no target and it means to Lock.
+The Focus of a Referential Discard Clue is the leftmost newly touched card that's on chop or to the right of chop; ignore cards whose Target (that is, the previously unclued card to the right) is also newly touched. (Referential Discard Clues which only touch cards to the left of chop are currently ill-defined.)
+
+Mark all clued cards with refSieveCardClued = True
+Update the player's chop index to the target index. If there is no target update the chop index to Nothing
+Update the receiver's refSievePlayerHasSafe from their hand after the clue.
+
+Exceptions:
+Fill-in Clue: We indicate that an already clued card is playable or safe to discard by simply giving a clue that reveals it. Such a clue does not have any additional meaning, even if it touches new cards.
+Playable Rank: When all of the cards of a particular rank are playable or trash, a clue of that rank is not a Referential Discard Clue; it just means to play the touched cards.
+-}
 refSieveInterpretRankClue :: Game RefSieve -> Game RefSieve -> ClueEvent -> Game RefSieve
 refSieveInterpretRankClue before game@Game{..} ClueEvent{clueEventClue = RankClue rank, ..} =
     game
@@ -347,22 +357,15 @@ refSieveInterpretRankClue before game@Game{..} ClueEvent{clueEventClue = RankClu
     receiverHand = playerHand receiver
     chopIndex = refSievePlayerChopIndex (playerStrategy receiver)
     isFillIn = refSieveIsFillIn game clueEventOrders clueEventReceiverIndex receiverHand
-    -- Playable Rank: every copy of this rank is currently playable.
-    isPlayableRank =
-        and
-            [ let top = Seq.index gamePlayStacks suit
-               in top + 1 == rank
-            | suit <- [0, 1, 2, 3, 4]
-            ]
     uncluedIndexes = refSieveUncluedIndexes receiverHand
     newTouchedIndexes =
         refSieveNewlyTouchedIndexes (\card -> cardOrder card `elem` clueEventOrders) receiverHand
     focusIndex
-        | isFillIn || isPlayableRank = Nothing
+        | isFillIn || isPlayableRank game rank = Nothing
         | otherwise = refSieveDiscardFocusIndex chopIndex uncluedIndexes newTouchedIndexes
     targetIndex = refSieveDiscardTargetIndex uncluedIndexes focusIndex
     newChopIndex
-        | isFillIn || isPlayableRank = chopIndex
+        | isFillIn || isPlayableRank game rank = chopIndex
         | otherwise = targetIndex
     updateCard card@Card{..}
         | cardOrder `elem` clueEventOrders =
@@ -370,7 +373,7 @@ refSieveInterpretRankClue before game@Game{..} ClueEvent{clueEventClue = RankClu
                 { cardStrategy =
                     cardStrategy
                         { refSieveCardClued = True
-                        , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank
+                        , refSieveCardPlayable = refSieveCardPlayable cardStrategy || isPlayableRank game rank
                         , refSieveCardKT = isKnownTrash game card clueEventReceiverIndex
                         }
                 }
@@ -605,16 +608,8 @@ refSieveDecideMove g@Game{..}
                 }
             )
 
-    -- Rank is playable or already trash for every suit.
-    isPlayableRank rank =
-        and
-            [ let top = Seq.index gamePlayStacks suit
-               in rank <= top || top + 1 == rank
-            | suit <- [0, 1, 2, 3, 4]
-            ]
-
     discardClueTarget receiverIdx hand chopIndex rank
-        | isPlayableRank rank = Nothing
+        | isPlayableRank g rank = Nothing
         | rankWouldFillIn receiverIdx hand rank = Nothing
         | otherwise = do
             let newlyTouched =
